@@ -13,3 +13,9 @@ build/
 *.jks
 *.p12
 !debug.keystore
+
+# Signing keys and credentials: never commit (see CLAUDE.md)
+*.p8
+*.pem
+*.mobileprovision
+.env
