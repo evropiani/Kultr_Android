@@ -81,8 +81,12 @@ class LocalLibrary(private val graph: AppGraph) {
 
     /** Keep a folder picked in the system's folder picker. Returns it, or null if access was refused. */
     fun addFolder(uri: Uri): LocalFolder? {
+        // Writing too, so the song editor can save into the folder; reading alone where writing isn't offered.
+        val resolver = context.contentResolver
         val granted = runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }.isSuccess || runCatching {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }.isSuccess
         if (!granted) return null
         _folders.value.firstOrNull { it.uri == uri.toString() }?.let { return it }
@@ -91,9 +95,15 @@ class LocalLibrary(private val graph: AppGraph) {
         return folder
     }
 
+    /** Whether Kultr may change the files in [folder] (folders added before 2.4 could only be read). */
+    fun canWrite(folder: LocalFolder): Boolean =
+        context.contentResolver.persistedUriPermissions.any { it.uri.toString() == folder.uri && it.isWritePermission }
+
     fun removeFolder(folder: LocalFolder) {
+        val write = canWrite(folder)
         runCatching {
-            context.contentResolver.releasePersistableUriPermission(folder.uri.toUri(), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or if (write) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0
+            context.contentResolver.releasePersistableUriPermission(folder.uri.toUri(), flags)
         }
         save(_folders.value.filter { it.uri != folder.uri })
     }

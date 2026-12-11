@@ -1,5 +1,6 @@
 package app.kultr.android.ui.player
 
+import androidx.compose.material.icons.rounded.ContentCut
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -355,6 +356,9 @@ private fun SongFacts(current: Song, template: String, onClose: () -> Unit) {
 private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, onClose: () -> Unit) {
     val actions = LocalActions.current
     var menu by remember { mutableStateOf(false) }
+    val editing = actions.graph.editing
+    val admins by editing.admins.collectAsStateWithLifecycle()
+    val profile by actions.graph.auth.active.collectAsStateWithLifecycle()
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = t("Close player")) }
         Eyebrow(if (song.isRadio) t("Internet radio") else song.album ?: t("Now playing"), Modifier.weight(1f))
@@ -403,6 +407,13 @@ private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, onC
                             text = { Text(t("Download")) },
                             leadingIcon = { Icon(Icons.Rounded.Download, null) },
                             onClick = { menu = false; actions.download(listOf(song), song.title) },
+                        )
+                    }
+                    if (editing.canEdit(song, profile, admins)) {
+                        DropdownMenuItem(
+                            text = { Text(t("Edit song…")) },
+                            leadingIcon = { Icon(Icons.Rounded.ContentCut, null) },
+                            onClick = { menu = false; editing.edit(song) },
                         )
                     }
                 }

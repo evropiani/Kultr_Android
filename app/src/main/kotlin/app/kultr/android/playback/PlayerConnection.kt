@@ -189,6 +189,11 @@ class PlayerConnection(private val graph: AppGraph) {
         }
     }
 
+    /** Pauses, for when something else plays (the song editor's preview). */
+    fun pause() {
+        controller?.pause()
+    }
+
     fun next() = withController { it.seekToNext() }
 
     fun previous() = withController { it.seekToPrevious() }

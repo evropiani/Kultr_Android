@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -408,6 +409,17 @@ class SubsonicClient(
 
     suspend fun scrobble(id: String, submission: Boolean, timeMs: Long = System.currentTimeMillis()) {
         request("scrobble", listOf("id" to id, "submission" to submission, "time" to timeMs))
+    }
+
+    /** Whether [username] is an admin on the server (Navidrome answers adminRole). */
+    suspend fun isAdmin(username: String = credentials.username): Boolean {
+        val user = request("getUser", listOf("username" to username))["user"] as? JsonObject ?: return false
+        return (user["adminRole"] as? kotlinx.serialization.json.JsonPrimitive)?.booleanOrNull ?: false
+    }
+
+    /** Asks the server to look for changed files (admins only). */
+    suspend fun startScan(fullScan: Boolean = false) {
+        request("startScan", listOf("fullScan" to fullScan.takeIf { it }))
     }
 
     // ------------------------------------------------------------- media --

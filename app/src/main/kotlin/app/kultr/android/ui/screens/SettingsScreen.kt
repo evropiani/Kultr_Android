@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DownloadForOffline
@@ -96,6 +97,7 @@ import app.kultr.android.ui.LocalActions
 import app.kultr.android.ui.MusicFolders
 import app.kultr.android.ui.Routes
 import app.kultr.android.ui.chromePadding
+import app.kultr.android.ui.edit.EditingSettings
 import app.kultr.android.ui.components.BrandIcons
 import app.kultr.android.ui.components.ConfirmDialog
 import app.kultr.android.ui.components.GlassPanel
@@ -136,6 +138,10 @@ fun SettingsScreen(onAddServer: () -> Unit, onSignIn: (ServerProfile) -> Unit) {
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     var open by rememberSaveable { mutableStateOf(setOf<String>()) }
     fun update(transform: (Settings) -> Settings) = graph.settings.update(transform)
+    // Song editing shows for server admins, and for the music on the phone.
+    val active by graph.auth.active.collectAsStateWithLifecycle()
+    val admins by graph.editing.admins.collectAsStateWithLifecycle()
+    val showEditing = graph.editing.isAdmin(active, admins)
 
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(bottom = chromePadding(32.dp))) {
         item {
@@ -160,6 +166,7 @@ fun SettingsScreen(onAddServer: () -> Unit, onSignIn: (ServerProfile) -> Unit) {
         section(t("Offline and cache"), Icons.Rounded.DownloadForOffline) { OfflineSettings(settings, ::update) }
         section(t("Music on this phone"), Icons.Rounded.PhoneAndroid) { LocalMusicSettings() }
         section(t("Servers"), Icons.Rounded.Dns) { ServerSettings(onAddServer, onSignIn) }
+        if (showEditing) section(t("Song editing"), Icons.Rounded.ContentCut) { EditingSettings() }
         section(t("Backup and reset"), Icons.Rounded.Backup) { BackupSettings(settings) }
         section(t("About"), Icons.Rounded.Info) { AboutSection() }
     }

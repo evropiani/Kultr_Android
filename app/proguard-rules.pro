@@ -12,3 +12,12 @@
 -dontwarn org.conscrypt.**
 -dontwarn org.bouncycastle.**
 -dontwarn org.openjsse.**
+
+# JSch (SFTP for saving edited songs) picks its ciphers, key exchanges and
+# signatures by class name, and has optional parts for libraries Kultr
+# doesn't ship (Bouncy Castle, JNA, Kerberos, unix sockets, loggers).
+-keep class com.jcraft.jsch.** { *; }
+-dontwarn com.sun.jna.**
+-dontwarn org.ietf.jgss.**
+-dontwarn org.newsclub.net.unix.**
+-dontwarn org.apache.logging.log4j.**

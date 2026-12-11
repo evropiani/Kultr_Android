@@ -19,6 +19,7 @@ import app.kultr.android.data.UiMessages
 import app.kultr.android.data.UpdateLog
 import app.kultr.android.data.Updates
 import app.kultr.android.data.buildHttpClient
+import app.kultr.android.edit.EditingCenter
 import app.kultr.android.data.db.KultrDatabase
 import app.kultr.core.settings.StudioStyle
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +87,9 @@ class AppGraph(val app: Application) {
     /** A Kultr Studio style someone shared (a kultr://style/ link or file), waiting to be looked at. */
     val incomingStyle = MutableStateFlow<StudioStyle?>(null)
     val player = PlayerConnection(this)
+
+    /** Song editing: trimming, cutting and tags, saved to the server's files or the phone's. */
+    val editing = EditingCenter(this)
 
     /** Streamed audio is cached, so replays and seeks do not refetch. */
     val mediaCache: SimpleCache by lazy {

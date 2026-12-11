@@ -1,5 +1,7 @@
 package app.kultr.android.ui.components
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -210,6 +212,9 @@ fun SongMenu(
     extraActions: List<MenuAction> = emptyList(),
 ) {
     val actions = LocalActions.current
+    val editing = actions.graph.editing
+    val admins by editing.admins.collectAsStateWithLifecycle()
+    val profile by actions.graph.auth.active.collectAsStateWithLifecycle()
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         MenuItem(t("Play"), Icons.Rounded.PlayArrow, onDismiss) { actions.play(listOf(song)) }
         MenuItem(t("Play next"), Icons.Rounded.SkipNext, onDismiss) { actions.playNext(listOf(song)) }
@@ -227,6 +232,7 @@ fun SongMenu(
             HorizontalDivider()
             if (song.albumId != null) MenuItem(t("Go to album"), Icons.Rounded.Album, onDismiss) { actions.openAlbum(song.albumId) }
             if (song.artistId != null) MenuItem(t("Go to artist"), Icons.Rounded.Person, onDismiss) { actions.openArtist(song.artistId) }
+            if (editing.canEdit(song, profile, admins)) MenuItem(t("Edit song…"), Icons.Rounded.ContentCut, onDismiss) { editing.edit(song) }
             // Music on the phone is there already.
             if (!LocalMusicMode.current) {
                 if (downloaded) {

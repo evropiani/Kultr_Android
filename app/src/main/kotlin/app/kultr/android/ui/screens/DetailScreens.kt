@@ -181,6 +181,8 @@ fun AlbumScreen(id: String) {
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val notes by produceState<String?>(null, id) { value = graph.library.albumNotes(id) }
     val selection = rememberSelection()
+    val admins by graph.editing.admins.collectAsStateWithLifecycle()
+    val profile by graph.auth.active.collectAsStateWithLifecycle()
 
     if (shown == null) {
         Column { BackBar(); SkeletonDetail() }
@@ -225,6 +227,9 @@ fun AlbumScreen(id: String) {
                     Pill(t("Add to playlist"), icon = Icons.AutoMirrored.Rounded.PlaylistAdd, onClick = { actions.addToPlaylist(songs) })
                     Pill(t("Crate"), icon = Icons.Rounded.Inventory2, onClick = { actions.addToCrate(CrateItem.Album(shown.id, shown.name)) })
                     DownloadPill(songs, shown.name)
+                    if (graph.editing.canEditAlbum(songs, profile, admins)) {
+                        Pill(t("Edit album"), icon = Icons.Rounded.Edit, onClick = { graph.editing.editAlbum(shown, songs) })
+                    }
                 },
             )
         }

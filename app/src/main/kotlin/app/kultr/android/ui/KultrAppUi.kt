@@ -34,6 +34,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -75,6 +76,8 @@ import app.kultr.android.ui.components.rememberGlassBackdrop
 import app.kultr.android.ui.player.ArtworkBackdrop
 import app.kultr.android.ui.player.MiniPlayer
 import app.kultr.android.ui.player.NowPlayingScreen
+import app.kultr.android.ui.edit.AlbumEditorScreen
+import app.kultr.android.ui.edit.SongEditorScreen
 import app.kultr.android.ui.screens.AddToCrateDialog
 import app.kultr.android.ui.screens.AlbumScreen
 import app.kultr.android.ui.screens.ArtistScreen
@@ -439,6 +442,16 @@ private fun MainUi(
                 NowPlayingScreen(player, onClose = { playerOpen = false })
             }
             BackHandler(enabled = playerOpen && player.current != null) { playerOpen = false }
+
+            // The song and album editors, over everything (the full player too).
+            val editingSong by graph.editing.song.collectAsStateWithLifecycle()
+            val editingAlbum by graph.editing.album.collectAsStateWithLifecycle()
+            editingSong?.let { song ->
+                key(song.id) { SongEditorScreen(song, graph, onClose = { graph.editing.song.value = null }) }
+            }
+            editingAlbum?.let { edit ->
+                key(edit.album.id) { AlbumEditorScreen(edit, graph, onClose = { graph.editing.album.value = null }) }
+            }
 
             // Messages show over everything, the full player too.
             SnackbarHost(

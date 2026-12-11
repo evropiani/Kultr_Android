@@ -27,6 +27,7 @@ class KultrApp : Application(), SingletonImageLoader.Factory {
         runCatching { Cast.getSingletonInstance(this).initialize() }
         graph.sync.onAppStart()
         graph.updates.onAppStart()
+        graph.editing.start()
     }
 
     private fun createChannels() {

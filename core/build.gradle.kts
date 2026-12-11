@@ -21,6 +21,8 @@ dependencies {
     api(libs.kotlinx.coroutines.core)
     api(libs.kotlinx.serialization.json)
     api(libs.okhttp)
+    // SFTP, to save edited songs on servers such as seedboxes.
+    implementation(libs.jsch)
 
     testImplementation(libs.kotlin.test.junit)
     testImplementation(libs.junit)
