@@ -1,0 +1,1221 @@
+package app.kultr.core.connect
+
+import app.kultr.core.api.Song
+import app.kultr.core.api.SubsonicClient
+import app.kultr.core.connect.DevicesHost.Kind
+import app.kultr.core.engine.RepeatMode
+import app.kultr.core.util.t
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.security.KeyPair
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+enum class DevicePhase {
+    OFF, CONNECTING,
+
+    /** Waiting for a linked device to let this one in. */
+    ASKING, DENIED,
+
+    /** The device's own music, and no device linked yet. */
+    UNLINKED, OFFLINE, READY,
+}
+
+/** Another Kultr of the same person, connected right now. */
+data class LinkedDevice(
+    val id: String,
+    val name: String,
+    /** `web`, `desktop`, `ios` or `android`. */
+    val os: String,
+    /** Its connection at the messenger. */
+    val connection: String,
+    val session: String,
+    val pub: String,
+    /** Signed in to the same Navidrome account, so ids mean the same there. */
+    val sameLibrary: Boolean,
+    val state: ConnectMessage? = null,
+) {
+    val isPlaying: Boolean get() = state != null && Playing.of(state.p).isActive
+}
+
+/** A device asking to be let in. */
+data class JoinRequest(val id: String, val name: String, val os: String, val number: String)
+
+@Serializable
+data class KnownDevice(val id: String, val name: String, val os: String)
+
+data class DevicesState(
+    val enabled: Boolean = false,
+    val name: String = "",
+    val phase: DevicePhase = DevicePhase.OFF,
+    /** What this device shows while it waits to be let in. */
+    val number: String? = null,
+    /** Whether anyone is there to let it in. */
+    val company: Boolean = false,
+    val devices: List<LinkedDevice> = emptyList(),
+    /** Devices linked at some time, connected now or not. */
+    val known: List<KnownDevice> = emptyList(),
+    val requests: List<JoinRequest> = emptyList(),
+    val code: String? = null,
+    /** The device this Kultr is the remote control for. */
+    val controlling: String? = null,
+    /** Its volume, 0 to 100, or null when it can't be changed from here. */
+    val volume: Int? = null,
+    /** The device the music is moving to right now. */
+    val busy: String? = null,
+) {
+    val controlled: LinkedDevice? get() = devices.firstOrNull { it.id == controlling }
+
+    /** The controlled device's name, also while it is out of reach for a moment. */
+    val controlledName: String?
+        get() = controlling?.let { id -> controlled?.name ?: known.firstOrNull { it.id == id }?.name }
+}
+
+/**
+ * Play on device: this Kultr, the others linked with it, and what they do
+ * for each other. Every Kultr is both ends at once: it plays what another
+ * one asks for, and can be the remote control for another.
+ *
+ * How it works is in docs/PLAY-ON-DEVICE.md in the Kultr repository.
+ * Everything here happens on [scope]'s one thread.
+ */
+class DeviceCenter(
+    private val host: DevicesHost,
+    private val scope: CoroutineScope,
+    private val messenger: String = MessengerLine.ADDRESS,
+) {
+    /** What the linked devices share: the secret their messages are locked with, and the key for asking to be let in. */
+    @Serializable
+    private data class Group(
+        val secret: String,
+        val link: String,
+        /** Found through the Navidrome account rather than with a code. */
+        val account: Boolean,
+    ) {
+        val secretBytes: ByteArray get() = ConnectCrypto.bytes(secret) ?: ByteArray(0)
+        val linkBytes: ByteArray get() = ConnectCrypto.bytes(link) ?: ByteArray(0)
+        val room: String get() = ConnectCrypto.roomOf(secretBytes)
+
+        companion object {
+            fun new(account: Boolean) =
+                Group(ConnectCrypto.base64url(ConnectCrypto.randomBytes(32)), ConnectCrypto.base64url(ConnectCrypto.randomBytes(32)), account)
+        }
+    }
+
+    /** What a new device gets in its box. */
+    @Serializable
+    private class Handover(val s: String, val p: String)
+
+    @Serializable
+    private data class Saved(
+        val id: String = "",
+        val name: String = "",
+        val enabled: Boolean = false,
+        /** By library: the devices linked at some time. */
+        val known: Map<String, List<KnownDevice>> = emptyMap(),
+    )
+
+    /** What this device is in the group: a new one for every connection. */
+    private class Me(val keys: KeyPair, val lock: ConnectLock, val link: ConnectLock) {
+        val session = ConnectCrypto.newSession()
+        var count = 0
+
+        /** The last number heard from each session, so nothing counts twice. */
+        val heard = HashMap<String, Int>()
+    }
+
+    /** Where asking happens: the group's own room, or the one a code opened. */
+    private class Door(val line: MessengerLine, val lock: ConnectLock, val pub: String)
+
+    /** A song of the controlled device's queue as shown here. */
+    private class Shown(
+        val song: Song,
+        /** Its id over there. */
+        val id: String,
+        val karousel: Boolean,
+        /** Whether this device has it too. */
+        val here: Boolean,
+    )
+
+    private class Shared(val signature: ConnectMessage, val pos: Double, val at: Double)
+
+    private class Clock(val pos: Double = 0.0, val at: Double = 0.0, val runs: Boolean = false, val dur: Double = 0.0)
+
+    /** How an order went on the other device; [why] is `blocked`, `missing` or `failed`. */
+    private class Result(val ok: Boolean, val missing: Int = 0, val why: String? = null)
+
+    private var saved = read()
+    private val _state = MutableStateFlow(DevicesState(enabled = saved.enabled, name = saved.name.ifEmpty { host.defaultName }))
+    val state: StateFlow<DevicesState> = _state.asStateFlow()
+
+    /** This device's own name in the group. */
+    val id: String get() = saved.id
+
+    private val now get() = _state.value
+    private inline fun show(change: (DevicesState) -> DevicesState) = _state.update(change)
+
+    /** Goes up with every start and stop, so what was under way for an old one can tell. */
+    private var turn = 0
+    private var profile: LinkedLibrary? = null
+    private var line: MessengerLine? = null
+    private var me: Me? = null
+    private var group: Group? = null
+    private var retry: Job? = null
+    private val answered = HashSet<String>()
+    private val doors = HashMap<String, Door>()
+
+    /** Devices just refused aren't asked about again right away. */
+    private val refused = HashMap<String, Double>()
+    private var codeLine: MessengerLine? = null
+    private var codeTimer: Job? = null
+    private var asleep = false
+
+    /** Connections that show this device's queue and want to hear of changes. */
+    private val watchers = LinkedHashSet<String>()
+    private var shared: Shared? = null
+    private var shareTimer: Job? = null
+    private var queueTimer: Job? = null
+    private var sharedQueue: List<QueuedSong> = emptyList()
+    private var sharedIndex = -1
+
+    /** Being the remote control. */
+    private var shown: List<Shown> = emptyList()
+    private var shownIndex = -1
+
+    /** Where [shown] begins in that device's whole queue. */
+    private var shownFrom = 0
+    private var theirs: ConnectMessage? = null
+    private var clock = Clock()
+
+    /** Whether the controlled device has been told that its queue is on screen here. */
+    private var watching = false
+    private var queueCount = 0
+    private var grace: Job? = null
+    private val orders = HashMap<Int, CompletableDeferred<ConnectMessage>>()
+    private var orderCount = 0
+    private var seekTimer: Job? = null
+    private var volumeTimer: Job? = null
+
+    /** After moving the slider here, what that device said before it heard is ignored for a moment. */
+    private var volumeHeldUntil = 0.0
+
+    init {
+        // Clocks drift apart over a long track.
+        scope.launch {
+            while (true) {
+                delay(20_000)
+                if (watchers.isNotEmpty() && host.player.picture.playing == Playing.PLAYING) shareState(always = true)
+            }
+        }
+    }
+
+    private fun time(): Double = System.nanoTime() / 1e6
+
+    // ------------------------------------------------------------- saved --
+
+    private fun read(): Saved {
+        val old = host.load(SAVE_KEY)?.let { runCatching { json.decodeFromString(Saved.serializer(), it) }.getOrNull() }
+        return old?.takeIf { it.id.isNotEmpty() } ?: Saved(id = ConnectCrypto.base64url(ConnectCrypto.randomBytes(12)))
+    }
+
+    private fun save(changed: Saved) {
+        saved = changed
+        host.save(SAVE_KEY, json.encodeToString(Saved.serializer(), changed))
+    }
+
+    private fun saveKnown(library: String, known: List<KnownDevice>) {
+        save(saved.copy(known = saved.known + (library to known)))
+        if (profile?.id == library) show { it.copy(known = known) }
+    }
+
+    private fun groupKey(library: String) = "$SAVE_KEY.$library"
+
+    private fun savedGroup(library: String): Group? =
+        host.loadSecret(groupKey(library))?.let { runCatching { json.decodeFromString(Group.serializer(), it) }.getOrNull() }
+
+    /** A library that was removed takes its links along. */
+    fun forget(library: String) {
+        host.saveSecret(groupKey(library), null)
+        save(saved.copy(known = saved.known - library))
+    }
+
+    // -------------------------------------------------------- connection --
+
+    /** Starts, stops or starts over, to match the switch and the library in use. Called when either may have changed. */
+    fun refreshConnection() {
+        val wanted = host.library?.takeIf { saved.enabled && (it.local || it.client != null) }
+        if (wanted?.id == profile?.id && (wanted != null) == (now.phase != DevicePhase.OFF)) {
+            // The same account with a new password.
+            if (wanted != null) profile = wanted
+            return
+        }
+        stop()
+        profile = wanted
+        if (wanted == null) return
+        show { it.copy(phase = DevicePhase.CONNECTING) }
+        val mine = turn
+        scope.launch { find(mine) }
+    }
+
+    private fun stop() {
+        turn++
+        retry?.cancel()
+        letGo()
+        hideCode()
+        line?.close()
+        line = null
+        me = null
+        group = null
+        watchers.clear()
+        show {
+            it.copy(
+                phase = DevicePhase.OFF, number = null, company = false, devices = emptyList(), known = emptyList(), requests = emptyList(), busy = null,
+            )
+        }
+    }
+
+    private fun findAgain(seconds: Int, mine: Int) {
+        retry?.cancel()
+        retry = scope.launch {
+            delay(seconds * 1000L)
+            find(mine)
+        }
+    }
+
+    /** Works out which group this device is in, or has to ask. */
+    private suspend fun find(mine: Int) {
+        val here = profile
+        if (mine != turn || here == null) return
+        val own = savedGroup(here.id)
+        show { it.copy(known = saved.known[here.id].orEmpty()) }
+        // Linked with a code: the account has nothing to do with it.
+        if (own != null && !own.account) return meet(own)
+        val client = here.client
+        if (client == null) {
+            show { it.copy(phase = DevicePhase.UNLINKED) }
+            return
+        }
+        val links = attempt { client.findLinks() }
+        if (mine != turn) return
+        if (links == null) {
+            // The server is away: a device that is linked already doesn't need it.
+            if (own != null) return meet(own)
+            show { it.copy(phase = DevicePhase.OFFLINE) }
+            findAgain(20, mine)
+            return
+        }
+        val link = links.firstOrNull()
+        when {
+            // The first device of this account, or someone deleted the link.
+            link == null -> found(client, own ?: Group.new(account = true), mine)
+            own != null && own.room == link.room -> meet(own.copy(link = ConnectCrypto.base64url(link.key)))
+            // Not linked, or the others moved on without this one.
+            else -> ask(link.room, link.key, account = true)
+        }
+    }
+
+    /** What [work] gives, or null when the server couldn't be reached or refused. */
+    private suspend fun <T : Any> attempt(work: suspend () -> T): T? = try {
+        work()
+    } catch (err: CancellationException) {
+        throw err
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun found(client: SubsonicClient, made: Group, mine: Int) {
+        val links = attempt {
+            client.writeLink(made.room, made.linkBytes)
+            // Two devices can do this at the same moment; the older link counts.
+            client.findLinks()
+        }
+        if (mine != turn) return
+        if (links == null) {
+            show { it.copy(phase = DevicePhase.OFFLINE) }
+            findAgain(60, mine)
+            return
+        }
+        val first = links.firstOrNull()
+        if (first != null && first.room != made.room) {
+            links.firstOrNull { it.room == made.room }?.let { extra -> attempt { client.deletePlaylist(extra.playlistId) } }
+            if (mine == turn) ask(first.room, first.key, account = true)
+            return
+        }
+        meet(made)
+    }
+
+    /** Joins the group's room as one of its devices. */
+    private fun meet(joined: Group) {
+        val here = profile ?: return
+        group = joined
+        if (joined != savedGroup(here.id)) host.saveSecret(groupKey(here.id), json.encodeToString(Group.serializer(), joined))
+        val lock = ConnectLock.group(joined.secretBytes)
+        val link = ConnectLock.link(lock.room, joined.linkBytes)
+        val keys = ConnectCrypto.newKeys()
+        line?.close()
+        me = null
+        show { it.copy(phase = DevicePhase.CONNECTING, number = null, devices = emptyList(), requests = emptyList()) }
+        line = MessengerLine(host.http, messenger, lock.room, scope, object : MessengerLine.Events {
+            override fun onOpen(others: List<String>) {
+                // A new session each time: what was said to the last one is void.
+                me = Me(keys, lock, link)
+                watchers.clear()
+                watching = false
+                show { it.copy(phase = DevicePhase.READY) }
+                lookAround()
+                shareState(always = true)
+                if (now.controlling != null) startGrace()
+            }
+
+            override fun onMessage(from: String, message: String) = receive(from, message)
+            override fun onLeft(connection: String) = gone(connection)
+            override fun onDown() {
+                if (now.phase == DevicePhase.READY) show { it.copy(phase = DevicePhase.OFFLINE) }
+            }
+        }).also { if (asleep) it.close() }
+    }
+
+    /** Sends to everyone in the group, or to one connection. */
+    private fun say(message: ConnectMessage, connection: String? = null) {
+        val sender = me ?: return
+        line?.send(sender.lock.seal(message.copy(s = sender.session, n = ++sender.count)), connection)
+    }
+
+    private fun greet(askBack: Boolean, connection: String? = null) {
+        val pub = ConnectCrypto.publicText((me ?: return).keys)
+        val hello = introduction("hello", pub).copy(
+            v = ConnectProtocol.VERSION, lib = if (group?.account == true) "n" else "", ask = if (askBack) true else null,
+        )
+        say(hello, connection)
+    }
+
+    private fun introduction(kind: String, pub: String) = ConnectMessage(kind, id = saved.id, name = now.name, os = host.os, pub = pub)
+
+    /** Asks who is there, and lets go of those who don't answer: a phone that was put to sleep still looks connected. */
+    fun lookAround() {
+        if (now.phase != DevicePhase.READY) return
+        val before = now.devices
+        answered.clear()
+        greet(askBack = true)
+        scope.after(ANSWER_MS) {
+            for (old in before) {
+                if (old.id in answered) continue
+                now.devices.firstOrNull { it.id == old.id && it.session == old.session }?.let { gone(it.connection) }
+            }
+        }
+    }
+
+    private fun receive(from: String, sealed: String) {
+        val reader = me ?: return
+        val through = line ?: return
+        if (reader.link.fits(sealed)) {
+            reader.link.read(sealed)?.let { heardAtTheDoor(it, through, reader.link) }
+            return
+        }
+        val message = reader.lock.read(sealed) ?: return
+        if (message.n <= (reader.heard[message.s] ?: 0)) return
+        reader.heard[message.s] = message.n
+
+        if (message.k == "hello") {
+            if (message.id == saved.id) return
+            heardHello(from, message)
+            if (message.ask == true) {
+                greet(askBack = false, connection = from)
+                shareState(always = true, connection = from)
+            }
+            return
+        }
+        val device = now.devices.firstOrNull { it.connection == from && it.session == message.s } ?: return
+        when (message.k) {
+            "state" -> {
+                show { state -> state.copy(devices = state.devices.map { if (it.id == device.id) it.copy(state = message) else it }) }
+                if (now.controlling == device.id) heardState(message)
+            }
+            "queue" -> if (now.controlling == device.id) heardQueue(message, device)
+            "watch" -> if (message.on == true) {
+                watchers += from
+                shareQueue(from)
+                shareState(always = true, connection = from)
+            } else {
+                watchers -= from
+            }
+            "cmd" -> if (message.to == reader.session) scope.launch { obey(message, device) }
+            "done" -> if (message.to == reader.session) orders.remove(message.c)?.complete(message)
+            "moved" -> if (message.to == saved.id) moveOn(message, reader)
+            "removed" -> if (message.to == saved.id) wasRemoved()
+        }
+    }
+
+    private fun heardHello(connection: String, hello: ConnectMessage) {
+        val id = hello.id ?: return
+        answered += id
+        val old = now.devices.firstOrNull { it.id == id }
+        val device = LinkedDevice(
+            id = id,
+            name = hello.name.orEmpty().take(NAME_LENGTH),
+            os = hello.os.orEmpty(),
+            connection = connection,
+            session = hello.s,
+            pub = hello.pub.orEmpty(),
+            sameLibrary = hello.lib == "n" && group?.account == true,
+            state = old?.state?.takeIf { old.session == hello.s },
+        )
+        show { state -> state.copy(devices = (state.devices.filter { it.id != id } + device).sortedWith(compareBy({ it.name.lowercase() }, { it.id }))) }
+        remember(KnownDevice(id, device.name, device.os))
+        // Back after a dropout, while this Kultr is its remote control.
+        if (now.controlling == id && (!watching || old?.session != hello.s)) {
+            grace?.cancel()
+            watch(device, true)
+        }
+    }
+
+    private fun watch(device: LinkedDevice, on: Boolean) {
+        watching = on
+        say(ConnectMessage("watch", on = on), device.connection)
+    }
+
+    private fun remember(device: KnownDevice) {
+        val here = profile ?: return
+        val list = saved.known[here.id].orEmpty()
+        if (device !in list) saveKnown(here.id, list.filter { it.id != device.id } + device)
+    }
+
+    private fun gone(connection: String) {
+        watchers -= connection
+        val device = now.devices.firstOrNull { it.connection == connection } ?: return
+        show { state -> state.copy(devices = state.devices.filter { it.connection != connection }) }
+        // It may only have changed networks.
+        if (now.controlling == device.id) startGrace()
+    }
+
+    private fun startGrace() {
+        grace?.cancel()
+        grace = scope.after(GRACE_MS) {
+            if (now.controlling == null || now.controlled != null || asleep) return@after
+            val name = now.controlledName ?: t("The other device")
+            letGo()
+            host.message(t("%@ can’t be reached any more.", name), Kind.WARNING)
+        }
+    }
+
+    // ---------------------------------------------------- being let in --
+
+    /** Asks the devices in [room] to let this one in. */
+    private fun ask(room: String, key: ByteArray, account: Boolean) {
+        val mine = turn
+        val lock = ConnectLock.link(room, key)
+        val keys = ConnectCrypto.newKeys()
+        val pub = ConnectCrypto.publicText(keys)
+        val session = ConnectCrypto.newSession()
+        var count = 0
+        line?.close()
+        me = null
+        group = null
+        show {
+            it.copy(
+                phase = DevicePhase.ASKING, number = ConnectCrypto.checkNumber(pub), company = false, devices = emptyList(), requests = emptyList(),
+            )
+        }
+        line = MessengerLine(host.http, messenger, room, scope, object : MessengerLine.Events {
+            private fun knock() {
+                if (mine == turn && now.phase == DevicePhase.ASKING) line?.send(lock.seal(introduction("ask", pub).copy(s = session, n = ++count)))
+            }
+
+            override fun onOpen(others: List<String>) {
+                show { it.copy(company = others.isNotEmpty()) }
+                knock()
+            }
+
+            // Someone opened Kultr on another device: it hasn't heard the question.
+            override fun onJoined(connection: String) {
+                show { it.copy(company = true) }
+                knock()
+            }
+
+            override fun onMessage(from: String, message: String) {
+                val answer = lock.read(message)
+                if (answer == null || mine != turn || answer.k == "ask" || answer.to != saved.id) return
+                if (answer.k == "deny") {
+                    show { it.copy(phase = DevicePhase.DENIED) }
+                    return
+                }
+                val given = opened(answer, keys) ?: return
+                val joined = Group(given.s, given.p, account)
+                // Only the account's own devices know the secret this room is made from.
+                if (account && joined.room != room) return
+                meet(joined)
+                host.message(t("This device is linked. Your devices are under “Play on device”."), Kind.SUCCESS)
+            }
+        }).also { if (asleep) it.close() }
+    }
+
+    /** The handover inside an `allow` or `moved`, or null when it isn't one for this device. */
+    private fun opened(message: ConnectMessage, keys: KeyPair): Handover? = runCatching {
+        json.decodeFromString(Handover.serializer(), String(ConnectCrypto.openBox(saved.id, keys, message.pub!!, message.box!!)))
+    }.getOrNull()
+
+    private fun handover(group: Group): ByteArray = json.encodeToString(Handover.serializer(), Handover(group.secret, group.link)).toByteArray()
+
+    private fun heardAtTheDoor(message: ConnectMessage, through: MessengerLine, lock: ConnectLock) {
+        if (message.k != "ask") {
+            // Answered on another device.
+            show { state -> state.copy(requests = state.requests.filter { it.id != message.to }) }
+            return
+        }
+        val id = message.id ?: return
+        val pub = message.pub ?: return
+        if (id == saved.id || (refused[id] ?: 0.0) > time()) return
+        doors[id] = Door(through, lock, pub)
+        val request = JoinRequest(id, message.name.orEmpty().take(NAME_LENGTH), message.os.orEmpty(), ConnectCrypto.checkNumber(pub))
+        show { state -> state.copy(requests = (state.requests.filter { it.id != id } + request).takeLast(5)) }
+    }
+
+    /** The answer to "Allow this device?" */
+    fun answer(id: String, allow: Boolean) {
+        val door = doors.remove(id)
+        show { state -> state.copy(requests = state.requests.filter { it.id != id }) }
+        val here = group
+        if (door == null || here == null) return
+        var message = ConnectMessage(if (allow) "allow" else "deny", s = ConnectCrypto.newSession(), n = 1, to = id)
+        if (allow) {
+            val made = runCatching { ConnectCrypto.boxFor(id, door.pub, handover(here)) }.getOrNull() ?: return
+            message = message.copy(pub = made.pub, box = made.box)
+        } else {
+            refused[id] = time() + 10_000
+        }
+        door.line.send(door.lock.seal(message))
+        // The code has done its work.
+        if (allow && door.line === codeLine) hideCode()
+    }
+
+    /** Leaves the question for another time, or another device. */
+    fun ignoreRequests() {
+        now.requests.forEach { doors.remove(it.id) }
+        show { it.copy(requests = emptyList()) }
+    }
+
+    // ------------------------------------------------------------- codes --
+
+    /** Shows a code another device can type in to be linked with this one. */
+    fun showCode() {
+        hideCode()
+        if (profile == null) return
+        // The device's own music has no account to meet through: the first code makes the group.
+        if (group == null) meet(Group.new(account = false))
+        val mine = turn
+        val code = ConnectCrypto.newCode()
+        show { it.copy(code = code) }
+        scope.launch {
+            // On its own: this takes a moment on purpose.
+            val link = withContext(Dispatchers.Default) { ConnectCrypto.linkOfCode(code) }
+            if (mine != turn || now.code != code) return@launch
+            val lock = ConnectLock.link(link.room, link.key)
+            codeLine = MessengerLine(host.http, messenger, link.room, scope, object : MessengerLine.Events {
+                override fun onMessage(from: String, message: String) {
+                    val through = codeLine ?: return
+                    lock.read(message)?.let { heardAtTheDoor(it, through, lock) }
+                }
+            })
+            codeTimer = scope.after(CODE_MS, ::hideCode)
+        }
+    }
+
+    fun hideCode() {
+        codeTimer?.cancel()
+        val old = codeLine
+        codeLine = null
+        // An answer may still be on its way through it.
+        if (old != null) scope.after(3_000) { old.close() }
+        if (now.code != null) show { it.copy(code = null) }
+    }
+
+    /** Asks the device that shows [code] to link this one. */
+    fun enterCode(code: String) {
+        if (profile == null) return
+        val mine = ++turn
+        retry?.cancel()
+        letGo()
+        hideCode()
+        show { it.copy(phase = DevicePhase.CONNECTING) }
+        scope.launch {
+            val link = withContext(Dispatchers.Default) { ConnectCrypto.linkOfCode(code) }
+            if (mine == turn) ask(link.room, link.key, account = false)
+        }
+    }
+
+    // -------------------------------------------------------- the switch --
+
+    fun setEnabled(on: Boolean) {
+        save(saved.copy(enabled = on))
+        show { it.copy(enabled = on) }
+        refreshConnection()
+    }
+
+    /** An empty name brings back the phone's own. */
+    fun rename(text: String) {
+        val name = text.trim().take(NAME_LENGTH).takeIf { it != host.defaultName }.orEmpty()
+        if (name == saved.name) return
+        save(saved.copy(name = name))
+        show { it.copy(name = name.ifEmpty { host.defaultName }) }
+        greet(askBack = false)
+    }
+
+    /** From "waiting to be let in" or "not allowed": asks again, or goes back to the group it had. */
+    fun askAgain() {
+        val mine = ++turn
+        retry?.cancel()
+        line?.close()
+        line = null
+        show { it.copy(phase = DevicePhase.CONNECTING) }
+        scope.launch { find(mine) }
+    }
+
+    /** Nobody left to let this device in: a new group that begins with it. The others have to ask from now on. */
+    fun startOver() {
+        val here = profile ?: return
+        val client = here.client ?: return
+        val mine = ++turn
+        line?.close()
+        line = null
+        show { it.copy(phase = DevicePhase.CONNECTING) }
+        scope.launch {
+            val done = attempt { client.findLinks().forEach { client.deletePlaylist(it.playlistId) } }
+            if (mine != turn) return@launch
+            if (done == null) {
+                show { it.copy(phase = DevicePhase.OFFLINE) }
+                findAgain(20, mine)
+                return@launch
+            }
+            saveKnown(here.id, emptyList())
+            found(client, Group.new(account = true), mine)
+        }
+    }
+
+    /**
+     * Removes a device. The group gets a new secret, which every other device
+     * that is connected is handed in a box only it can open; the removed one
+     * is left with the old one. Devices that are off right now have to ask
+     * again.
+     */
+    fun removeDevice(id: String) {
+        val here = profile ?: return
+        val old = group ?: return
+        if (me == null) return
+        if (now.controlling == id) letGo()
+        val next = Group.new(old.account)
+        val devices = now.devices
+        for (device in devices) {
+            if (device.id == id) {
+                say(ConnectMessage("removed", to = id), device.connection)
+            } else {
+                val made = runCatching { ConnectCrypto.boxFor(device.id, device.pub, handover(next)) }.getOrNull() ?: continue
+                say(ConnectMessage("moved", to = device.id, pub = made.pub, box = made.box), device.connection)
+            }
+        }
+        saveKnown(here.id, saved.known[here.id].orEmpty().filter { known -> known.id != id && devices.any { it.id == known.id } })
+        val mine = ++turn
+        show { it.copy(phase = DevicePhase.CONNECTING) }
+        scope.launch {
+            // The messages above are still on their way out.
+            delay(400)
+            val client = here.client
+            if (next.account && client != null) {
+                val written = attempt { client.writeLink(next.room, next.linkBytes, client.findLinks().firstOrNull()?.playlistId) }
+                if (written == null) {
+                    host.message(t("Your server couldn’t be reached, so devices that are off right now may need a code to link again."), Kind.WARNING)
+                }
+            }
+            if (mine == turn) meet(next)
+        }
+    }
+
+    private fun moveOn(message: ConnectMessage, was: Me) {
+        val here = profile ?: return
+        val old = group ?: return
+        val given = opened(message, was.keys) ?: return
+        // Whoever moved along says hello there; the others aren't linked any more.
+        saveKnown(here.id, emptyList())
+        turn++
+        meet(Group(given.s, given.p, old.account))
+    }
+
+    private fun wasRemoved() {
+        profile?.let { forget(it.id) }
+        setEnabled(false)
+        host.message(t("This device was removed from “Play on device”."), Kind.WARNING)
+    }
+
+    // ----------------------------------------------- in the background --
+
+    /** The app is about to be put to sleep: says goodbye, so nobody waits for an answer. */
+    fun sleep() {
+        if (asleep) return
+        asleep = true
+        line?.close()
+        codeLine?.close()
+        if (now.phase == DevicePhase.READY) show { it.copy(phase = DevicePhase.OFFLINE) }
+    }
+
+    /** The app is in front again, or plays. */
+    fun wake() {
+        val slept = asleep
+        asleep = false
+        if (slept && me != null && now.phase == DevicePhase.OFFLINE) show { it.copy(phase = DevicePhase.CONNECTING) }
+        line?.resume()
+        codeLine?.resume()
+        if (!slept) lookAround()
+    }
+
+    /** The network is back, or another one. */
+    fun networkChanged() {
+        if (!asleep) line?.resume()
+    }
+
+    // --------------------------------------------- playing for the others --
+
+    /** The player here did something: the others may want to know. */
+    fun playerChanged() {
+        if (me == null) return
+        if (watchers.isNotEmpty() && queueTimer == null) {
+            val own = host.player.picture
+            // A long queue travels in part, and the part moves along with the track.
+            if (own.queue != sharedQueue || (own.index != sharedIndex && own.queue.size > ConnectProtocol.WINDOW)) {
+                queueTimer = scope.after(200) {
+                    queueTimer = null
+                    shareQueue()
+                }
+            }
+        }
+        shareSoon()
+    }
+
+    private fun shareSoon() {
+        if (shareTimer != null || me == null) return
+        shareTimer = scope.after(150) {
+            shareTimer = null
+            shareState(always = false)
+        }
+    }
+
+    /** What this device itself is doing. As a remote control, its own music is paused and out of sight. */
+    private fun stateMessage(): ConnectMessage {
+        val own = host.player.picture
+        return ConnectMessage(
+            "state",
+            p = own.playing.word,
+            i = own.index,
+            total = own.queue.size,
+            pos = host.player.positionMs.coerceAtLeast(0).toDouble(),
+            dur = own.durationMs.coerceAtLeast(0).toDouble(),
+            vol = host.player.volume?.toDouble(),
+            shuffle = own.shuffle,
+            karousel = own.karousel,
+            repeat = own.repeat.word,
+            src = own.source,
+            song = own.current?.let(SongRef::of),
+        )
+    }
+
+    /** Tells the others what is playing here, when that changed or [always]. */
+    private fun shareState(always: Boolean, connection: String? = null) {
+        if (me == null) return
+        val state = stateMessage()
+        val pos = state.pos ?: 0.0
+        val signature = state.copy(pos = null, dur = state.dur?.div(1000)?.roundToLong()?.toDouble())
+        val last = shared
+        if (!always && last != null) {
+            // The others run the clock themselves; only a jump is news.
+            val expected = last.pos + if (state.p == Playing.PLAYING.word) time() - last.at else 0.0
+            if (signature == last.signature && abs(expected - pos) < 1_500) return
+        }
+        if (connection == null) shared = Shared(signature, pos, time())
+        say(state, connection)
+    }
+
+    private fun shareQueue(connection: String? = null) {
+        val own = host.player.picture
+        val part = ConnectProtocol.windowOf(own.queue.size, own.index)
+        val message = ConnectMessage(
+            "queue", from = part.first, total = own.queue.size, i = own.index, songs = own.queue.slice(part).map { SongRef.of(it.song, it.karousel) },
+        )
+        if (connection != null) {
+            say(message, connection)
+            return
+        }
+        sharedQueue = own.queue
+        sharedIndex = own.index
+        watchers.toList().forEach { say(message, it) }
+    }
+
+    private suspend fun obey(command: ConnectMessage, from: LinkedDevice) {
+        // Two devices can't be each other's remote control: this one plays now.
+        letGo()
+        val player = host.player
+        var result = Result(ok = true)
+        when (command.order) {
+            "play" -> if (!player.picture.playing.isActive) player.play()
+            "pause" -> if (player.picture.playing.isActive) player.pause()
+            "next" -> player.next()
+            "previous" -> player.previous()
+            "mix" -> player.mix()
+            "seek" -> player.seekTo(max(0L, (command.pos ?: 0.0).roundToLong()))
+            "volume" -> player.setVolume((command.vol ?: 100.0).roundToInt().coerceIn(0, 100))
+            "shuffle" -> player.cycleShuffle()
+            "repeat" -> player.cycleRepeat()
+            "clear" -> player.clearUpcoming()
+            "jump", "remove", "move" -> {
+                val queue = player.picture.queue
+                val place = ConnectProtocol.placeOf(command.id.orEmpty(), command.i ?: 0, queue.map { it.song.id })
+                if (place != null) {
+                    when (command.order) {
+                        "jump" -> player.jumpTo(place)
+                        "remove" -> player.remove(place)
+                        else -> player.move(place, (command.dest ?: place).coerceIn(0, queue.size - 1))
+                    }
+                }
+            }
+            "add", "start", "load" -> result = take(command, from)
+            else -> result = Result(ok = false, why = "failed")
+        }
+        say(
+            ConnectMessage("done", to = command.s, c = command.c, ok = result.ok, missing = result.missing.takeIf { it > 0 }, why = result.why),
+            from.connection,
+        )
+        shareSoon()
+    }
+
+    /** Songs from another device: into the queue, played, or taken over as they are. */
+    private suspend fun take(command: ConnectMessage, from: LinkedDevice): Result {
+        val refs = command.songs.orEmpty()
+        val all = songsFor(refs, from.sameLibrary)
+        val songs = all.filterNotNull()
+        val missing = all.size - songs.size
+        if (songs.isEmpty()) return Result(ok = false, missing = missing, why = "missing")
+        val player = host.player
+        if (command.order == "add") {
+            player.add(songs, next = command.at == "next")
+            return Result(ok = true, missing = missing)
+        }
+        // The song asked for, or the next one after it that is here.
+        val asked = (command.i ?: 0).coerceIn(0, all.size - 1)
+        val index = min(all.take(asked).count { it != null }, songs.size - 1)
+        val play = command.order == "start" || command.play == true
+        if (command.order == "start") {
+            player.start(songs, index, command.src.orEmpty())
+        } else {
+            player.takeOver(
+                queue = refs.zip(all).mapNotNull { (ref, song) -> song?.let { QueuedSong(it, ref.k == true) } },
+                index = index,
+                positionMs = if (all[asked] == null) 0 else max(0L, (command.pos ?: 0.0).roundToLong()),
+                play = play,
+                source = command.src.orEmpty(),
+                repeat = repeatOf(command.repeat),
+            )
+        }
+        if (!play) return Result(ok = true, missing = missing)
+        val sounds = player.settled()
+        if (sounds && command.order == "load") host.message(t("%@ moved its music here.", from.name))
+        return Result(ok = sounds, missing = missing, why = if (sounds) null else "failed")
+    }
+
+    /** The songs in this library; null for the ones it doesn't have. */
+    private suspend fun songsFor(refs: List<SongRef>, sameLibrary: Boolean): List<Song?> {
+        val byId = host.songsByIds(refs.map { it.id }).associateBy { it.id }
+        return ConnectProtocol.findSongs(refs, sameLibrary, byId) { host.allSongs() }
+    }
+
+    // ------------------------------------------ being the remote control --
+
+    private suspend fun order(device: LinkedDevice, what: ConnectMessage): Result {
+        val c = ++orderCount
+        val answer = CompletableDeferred<ConnectMessage>()
+        orders[c] = answer
+        say(what.copy(to = device.session, c = c), device.connection)
+        // Orders that start music wait for it to load.
+        val done = withTimeoutOrNull(if (what.order == "start" || what.order == "load") LOAD_MS else ORDER_MS) { answer.await() }
+        orders -= c
+        return if (done == null) Result(ok = false, why = "failed") else Result(done.ok == true, done.missing ?: 0, done.why)
+    }
+
+    /** Tells the controlled device to do something, and the person when it couldn't. */
+    private fun tell(what: ConnectMessage) {
+        val device = now.controlled
+        if (device == null || now.phase != DevicePhase.READY) {
+            host.message(t("%@ can’t be reached right now.", now.controlledName ?: t("The other device")), Kind.WARNING)
+            return
+        }
+        scope.launch { report(device, order(device, what)) }
+    }
+
+    private fun report(device: LinkedDevice, result: Result): Boolean {
+        when {
+            result.ok && result.missing == 1 -> host.message(t("1 track left out: not on %@.", device.name))
+            result.ok && result.missing > 0 -> host.message(t("%@ tracks left out: not on %@.", result.missing, device.name))
+            result.ok -> Unit
+            result.why == "blocked" -> host.message(t("%@ has to be clicked once before it may play. Then try again.", device.name), Kind.WARNING)
+            result.why == "missing" -> host.message(t("%@ doesn’t have this music.", device.name), Kind.WARNING)
+            else -> host.message(t("%@ didn’t answer.", device.name), Kind.WARNING)
+        }
+        return result.ok
+    }
+
+    private fun clockNow(): Double {
+        val pos = clock.pos + if (clock.runs) time() - clock.at else 0.0
+        return if (clock.dur > 0) min(pos, clock.dur) else pos
+    }
+
+    private fun setClock(pos: Double, runs: Boolean, dur: Double = clock.dur) {
+        clock = Clock(pos, time(), runs, dur)
+    }
+
+    private fun heardState(state: ConnectMessage) {
+        theirs = state
+        setClock(state.pos ?: 0.0, runs = state.p == Playing.PLAYING.word, dur = state.dur ?: 0.0)
+        if (time() > volumeHeldUntil) show { it.copy(volume = state.vol?.roundToInt()) }
+        // The queue comes in its own message; until it does, the old one stays.
+        val index = (state.i ?: 0) - shownFrom
+        if (shown.getOrNull(index)?.id == state.song?.id) shownIndex = index
+        showTheirs()
+    }
+
+    private fun heardQueue(message: ConnectMessage, device: LinkedDevice) {
+        val mine = ++queueCount
+        scope.launch {
+            val refs = message.songs.orEmpty()
+            val found = songsFor(refs, device.sameLibrary)
+            // Another one may have come in the meantime.
+            if (mine != queueCount || now.controlling != device.id) return@launch
+            // Not in this library: shown by name, without a cover it couldn't load.
+            shown = refs.zip(found) { ref, song -> Shown(song ?: ref.toStranger(), ref.id, ref.k == true, here = song != null) }
+            shownFrom = message.from ?: 0
+            shownIndex = (message.i ?: 0) - shownFrom
+            showTheirs()
+        }
+    }
+
+    /** Puts the other device's player on this screen. */
+    private fun showTheirs() {
+        if (now.controlling == null) return
+        val state = theirs
+        val current = shown.getOrNull(shownIndex)?.song
+        host.show(
+            PlayerPicture(
+                playing = if (current == null) Playing.IDLE else Playing.of(state?.p),
+                queue = shown.map { QueuedSong(it.song, it.karousel) },
+                index = if (current == null) -1 else shownIndex,
+                durationMs = if (clock.dur > 0) clock.dur.toLong() else (current?.duration ?: 0) * 1000L,
+                shuffle = state?.shuffle == true,
+                karousel = state?.karousel == true,
+                repeat = repeatOf(state?.repeat),
+                source = state?.src.orEmpty(),
+            ),
+        )
+    }
+
+    /**
+     * Shows [device]'s music here instead of this device's own. [from] is
+     * where the queue on screen begins in that device's, when it was just
+     * moved there; otherwise the screen starts with the song that plays there.
+     */
+    private fun takeControl(device: LinkedDevice, moved: PlayerPicture?, from: Int = 0) {
+        now.controlled?.let { if (it.id != device.id) watch(it, false) }
+        if (moved != null) {
+            if (now.controlling == null) shown = moved.queue.map { Shown(it.song, it.song.id, it.karousel, here = true) }
+            shownFrom = from
+            shownIndex = moved.index
+        } else {
+            val song = device.state?.song
+            shown = listOfNotNull(song?.let { Shown(if (device.sameLibrary) it.toSong() else it.toStranger(), it.id, false, here = device.sameLibrary) })
+            shownFrom = device.state?.i ?: 0
+            shownIndex = if (song == null) -1 else 0
+        }
+        grace?.cancel()
+        volumeHeldUntil = 0.0
+        show { it.copy(controlling = device.id, volume = device.state?.vol?.roundToInt()) }
+        host.control(remote)
+        val state = device.state
+        if (state != null) heardState(state) else showTheirs()
+        watch(device, true)
+        shareSoon()
+    }
+
+    /** Stops being the remote control. That device plays on; this one shows its own music again, paused. */
+    fun letGo() {
+        if (now.controlling == null) return
+        now.controlled?.let { watch(it, false) }
+        grace?.cancel()
+        queueCount++
+        theirs = null
+        shown = emptyList()
+        show { it.copy(controlling = null, volume = null) }
+        host.control(null)
+    }
+
+    /**
+     * Picking a device. What plays here moves there, song, place and queue.
+     * If nothing plays here but music is on there already, this just becomes
+     * its remote control.
+     */
+    fun playOn(id: String) {
+        val device = now.devices.firstOrNull { it.id == id }
+        if (device == null || now.busy != null || now.controlling == id) return
+        val from = now.controlled
+        val screen = if (now.controlling == null) host.player.picture else theirPicture()
+        if (screen.queue.isEmpty() || (!screen.playing.isActive && device.isPlaying)) {
+            takeControl(device, moved = null)
+            return
+        }
+        val part = ConnectProtocol.windowOf(screen.queue.size, screen.index)
+        val load = ConnectMessage.load(
+            screen.queue.slice(part).map { SongRef.of(it.song, it.karousel) },
+            index = max(0, screen.index) - part.first,
+            positionMs = if (now.controlling == null) host.player.positionMs else clockNow().toLong(),
+            play = screen.playing.isActive,
+            source = screen.source,
+            repeat = screen.repeat.word,
+        )
+        show { it.copy(busy = id) }
+        scope.launch {
+            val result = order(device, load)
+            show { it.copy(busy = null) }
+            val there = now.devices.firstOrNull { it.id == id }
+            if (!report(device, result) || there == null) return@launch
+            if (from != null) launch { order(from, ConnectMessage.order("pause")) }
+            takeControl(there, moved = screen, from = -part.first)
+        }
+    }
+
+    private fun theirPicture() = PlayerPicture(
+        playing = Playing.of(theirs?.p),
+        queue = shown.map { QueuedSong(it.song, it.karousel) },
+        index = shownIndex,
+        repeat = repeatOf(theirs?.repeat),
+        source = theirs?.src.orEmpty(),
+    )
+
+    /** Brings the music back to this device, and pauses the other one. */
+    fun playHere() {
+        if (now.controlling == null) return
+        val queue = shown
+        val songs = queue.filter { it.here }
+        if (queue.isNotEmpty() && songs.isEmpty()) {
+            host.message(t("This music isn’t on this device, so it plays on over there."), Kind.WARNING)
+            letGo()
+            return
+        }
+        val screen = theirPicture()
+        val position = if (queue.getOrNull(screen.index)?.here == true) clockNow().toLong() else 0
+        val index = min(queue.take(max(0, screen.index)).count { it.here }, songs.size - 1)
+        now.controlled?.let { device -> scope.launch { order(device, ConnectMessage.order("pause")) } }
+        letGo()
+        if (songs.isEmpty()) return
+        host.player.takeOver(songs.map { QueuedSong(it.song, it.karousel) }, index, position, screen.playing.isActive, screen.source, screen.repeat)
+    }
+
+    /** The volume slider: the controlled device's, or Kultr's own here. */
+    fun setVolume(percent: Int) {
+        if (now.controlling == null) {
+            host.player.setVolume(percent)
+            return
+        }
+        show { it.copy(volume = percent) }
+        volumeHeldUntil = time() + 1_000
+        // Sliders say many things a second; the last one is the one that counts.
+        if (volumeTimer != null) return
+        volumeTimer = scope.after(200) {
+            volumeTimer = null
+            now.volume?.let { tell(ConnectMessage.volume(it)) }
+        }
+    }
+
+    /** The player's buttons while another device is controlled. */
+    private val remote = object : RemotePlayer {
+        override val positionMs: Long get() = max(0.0, clockNow()).toLong()
+
+        /** Shows it at once; the device says it again when it has done it. */
+        private fun pretend(playing: Playing) {
+            setClock(clockNow(), runs = playing == Playing.PLAYING)
+            theirs = theirs?.copy(p = playing.word)
+            showTheirs()
+        }
+
+        override fun resume() {
+            if (theirs?.p == Playing.PLAYING.word) return
+            pretend(Playing.PLAYING)
+            tell(ConnectMessage.order("play"))
+        }
+
+        override fun pause() {
+            pretend(Playing.PAUSED)
+            tell(ConnectMessage.order("pause"))
+        }
+
+        override fun toggle() = if (Playing.of(theirs?.p).isActive) pause() else resume()
+        override fun next() = tell(ConnectMessage.order("next"))
+        override fun previous() = tell(ConnectMessage.order("previous"))
+        override fun mix() = tell(ConnectMessage.order("mix"))
+        override fun clearUpcoming() = tell(ConnectMessage.order("clear"))
+        override fun cycleShuffle() = tell(ConnectMessage.order("shuffle"))
+        override fun cycleRepeat() = tell(ConnectMessage.order("repeat"))
+
+        override fun seekTo(positionMs: Long) {
+            setClock(positionMs.toDouble(), runs = clock.runs)
+            if (seekTimer != null) return
+            seekTimer = scope.after(200) {
+                seekTimer = null
+                tell(ConnectMessage.seek(clockNow().roundToLong()))
+            }
+        }
+
+        override fun jumpTo(index: Int) {
+            shown.getOrNull(index)?.let { tell(ConnectMessage.jump(shownFrom + index, it.id)) }
+        }
+
+        override fun remove(index: Int) {
+            shown.getOrNull(index)?.let { tell(ConnectMessage.remove(shownFrom + index, it.id)) }
+        }
+
+        override fun move(from: Int, to: Int) {
+            shown.getOrNull(from)?.let { tell(ConnectMessage.move(shownFrom + from, it.id, shownFrom + to)) }
+        }
+
+        override fun start(songs: List<Song>, index: Int, source: String) {
+            val part = ConnectProtocol.windowOf(songs.size, index)
+            tell(ConnectMessage.start(songs.slice(part).map { SongRef.of(it) }, index - part.first, source))
+        }
+
+        override fun add(songs: List<Song>, next: Boolean) =
+            tell(ConnectMessage.add(songs.take(ConnectProtocol.WINDOW).map { SongRef.of(it) }, next))
+    }
+
+    private companion object {
+        const val SAVE_KEY = "devices"
+        const val NAME_LENGTH = 60
+        const val ANSWER_MS = 2_500L
+        const val ORDER_MS = 8_000L
+        const val LOAD_MS = 25_000L
+        const val GRACE_MS = 15_000L
+        const val CODE_MS = 10 * 60_000L
+        val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+        val RepeatMode.word: String get() = name.lowercase()
+
+        fun repeatOf(word: String?): RepeatMode = RepeatMode.entries.firstOrNull { it.name.lowercase() == word } ?: RepeatMode.OFF
+    }
+}

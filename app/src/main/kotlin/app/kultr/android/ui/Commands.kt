@@ -93,11 +93,12 @@ object Commands {
                     player.station(StationRequest.Play(station))
                 }
             }
-            is KultrCommand.Sleep -> {
+            is KultrCommand.Sleep, KultrCommand.SleepAfterTrack -> if (graph.devices.state.value.controlling != null) {
+                graph.messages.show(t("The sleep timer works on the device that plays."))
+            } else if (command is KultrCommand.Sleep) {
                 graph.hub.setSleepTimer(command.minutes)
                 graph.messages.show(t("Sleep timer: %@ minutes.", command.minutes))
-            }
-            KultrCommand.SleepAfterTrack -> {
+            } else {
                 graph.hub.sleepAtEndOfTrack()
                 graph.messages.show(t("Stopping after this track."))
             }
@@ -105,7 +106,7 @@ object Commands {
             KultrCommand.Resume -> if (!player.state.value.playWhenReady) player.toggle()
             KultrCommand.Next -> player.next()
             KultrCommand.Previous -> player.previous()
-            KultrCommand.MixNow -> graph.hub.mixNow()
+            KultrCommand.MixNow -> player.mixNow()
             is KultrCommand.Plan -> actions.navigate(Routes.planner(command.minutes))
             is KultrCommand.Open -> when (command.place) {
                 CommandPlace.HOME -> openTab(Routes.HOME)

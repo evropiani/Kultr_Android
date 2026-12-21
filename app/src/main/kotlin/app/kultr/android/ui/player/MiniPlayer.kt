@@ -123,10 +123,11 @@ fun MiniPlayer(state: PlayerUiState, modifier: Modifier = Modifier) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                val controlled = controlledDevice()
                 Text(
-                    song.artist.orEmpty(),
+                    if (controlled != null) t("Playing on %@", controlled) else song.artist.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = colors.ink3,
+                    color = if (controlled != null) colors.accent else colors.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

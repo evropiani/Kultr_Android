@@ -196,7 +196,7 @@ fun StationsScreen() {
     val colors = Kultr.colors
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val tally by graph.stations.tally.collectAsStateWithLifecycle()
-    val playing by graph.hub.station.collectAsStateWithLifecycle()
+    val playing by graph.player.stationShown.collectAsStateWithLifecycle()
     val stations = settings.stations + tally?.decades.orEmpty()
     var selected by rememberSaveable { mutableIntStateOf(stations.indexOfFirst { it.id == playing?.id }.coerceAtLeast(0)) }
     val current = stations.getOrNull(selected) ?: stations.firstOrNull()
@@ -215,7 +215,7 @@ fun StationsScreen() {
         if (current == null || current.id == settledId) return@LaunchedEffect
         delay(900)
         settledId = current.id
-        val now = graph.hub.station.value
+        val now = graph.player.stationShown.value
         if (now != null && now.id != current.id && (count(current) ?: 1) > 0) graph.player.station(StationRequest.Switch(current))
     }
 
@@ -610,7 +610,7 @@ private fun StationRow(
 fun MixStationCard(station: Station, count: Int?, modifier: Modifier = Modifier) {
     val actions = LocalActions.current
     val colors = Kultr.colors
-    val playing = actions.graph.hub.station.collectAsStateWithLifecycle().value?.id == station.id
+    val playing = actions.graph.player.stationShown.collectAsStateWithLifecycle().value?.id == station.id
     Column(
         modifier
             .padding(4.dp)

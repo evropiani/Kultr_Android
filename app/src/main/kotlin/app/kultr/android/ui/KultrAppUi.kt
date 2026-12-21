@@ -74,6 +74,7 @@ import app.kultr.android.ui.components.glassSource
 import app.kultr.android.ui.components.rememberArtworkUrl
 import app.kultr.android.ui.components.rememberGlassBackdrop
 import app.kultr.android.ui.player.ArtworkBackdrop
+import app.kultr.android.ui.player.DevicesSheetHost
 import app.kultr.android.ui.player.MiniPlayer
 import app.kultr.android.ui.player.NowPlayingScreen
 import app.kultr.android.ui.edit.AlbumEditorScreen
@@ -491,5 +492,7 @@ private fun MainUi(
         incomingStyle?.let { style -> StylePreviewDialog(style, onDone = { graph.incomingStyle.value = null }) }
         dialogs.rate?.let { song -> RatingDialog(song, onDismiss = { dialogs.rate = null }) }
         if (dialogs.sleepTimer) SleepTimerDialog(onDismiss = { dialogs.sleepTimer = false })
+        // Also when a new device asks to be linked, wherever Kultr is at the moment.
+        DevicesSheetHost()
     }
 }

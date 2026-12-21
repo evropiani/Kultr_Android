@@ -391,7 +391,7 @@ private fun NextMixTile(enabled: Boolean, onLongPress: () -> Unit) {
     val graph = actions.graph
     val colors = Kultr.colors
     val state by graph.player.state.collectAsStateWithLifecycle()
-    val transition by graph.hub.transition.collectAsStateWithLifecycle()
+    val transition by graph.player.transitionShown.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val next = state.upNext.firstOrNull()?.song
     Tap(enabled, onLongPress, onClick = actions.openPlayer) {
@@ -432,7 +432,7 @@ private fun StationTile(id: String?, size: HomeWidget.Size, enabled: Boolean, on
     val colors = Kultr.colors
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
     val tally by graph.stations.tally.collectAsStateWithLifecycle()
-    val playingId = graph.hub.station.collectAsStateWithLifecycle().value?.id
+    val playingId = graph.player.stationShown.collectAsStateWithLifecycle().value?.id
     val station = (settings.stations + tally?.decades.orEmpty()).firstOrNull { it.id == id }
     Tap(enabled, onLongPress, onClick = {
         if (station != null) graph.player.station(StationRequest.Play(station)) else actions.navigate(Routes.STATIONS)

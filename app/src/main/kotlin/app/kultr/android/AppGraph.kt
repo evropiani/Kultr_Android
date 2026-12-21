@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import app.kultr.android.connect.Devices
 import app.kultr.android.data.AnalysisManager
 import app.kultr.android.data.AuthRepository
 import app.kultr.android.data.CrateLibrary
@@ -66,6 +67,7 @@ class AppGraph(val app: Application) {
         databases.remove(profileId)?.close()
         app.deleteDatabase(KultrDatabase.fileName(profileId))
         offline.directoryFor(profileId).deleteRecursively()
+        devices.center.forget(profileId)
         if (profileId == LocalLibrary.PROFILE_ID) local.forgetAll()
     }
 
@@ -87,6 +89,9 @@ class AppGraph(val app: Application) {
     /** A Kultr Studio style someone shared (a kultr://style/ link or file), waiting to be looked at. */
     val incomingStyle = MutableStateFlow<StudioStyle?>(null)
     val player = PlayerConnection(this)
+
+    /** Play on device: this phone as a remote control for the other Kultrs, and they for it. */
+    val devices = Devices(this)
 
     /** Song editing: trimming, cutting and tags, saved to the server's files or the phone's. */
     val editing = EditingCenter(this)

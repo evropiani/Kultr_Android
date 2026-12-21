@@ -91,6 +91,7 @@ class ExoDeck(
     private var listener: DeckListener? = null
     private var level = 0f
     private var duck = 1f
+    private var master = 1f
     private var appliedRate = 1f
 
     init {
@@ -183,13 +184,23 @@ class ExoDeck(
 
     override fun setLevel(level: Float) {
         this.level = level
-        processor.targetGain = level * duck
+        applyGain()
     }
 
     /** Lower everything while another app briefly needs the speaker. */
     fun setDuck(duck: Float) {
         this.duck = duck
-        processor.targetGain = level * duck
+        applyGain()
+    }
+
+    /** Kultr's own volume, on top of the fades. */
+    fun setMaster(master: Float) {
+        this.master = master
+        applyGain()
+    }
+
+    private fun applyGain() {
+        processor.targetGain = level * duck * master
     }
 
     override fun setRate(rate: Float) {

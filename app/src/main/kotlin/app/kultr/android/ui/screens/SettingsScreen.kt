@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Edit
@@ -106,6 +107,7 @@ import app.kultr.android.ui.components.Segmented
 import app.kultr.android.ui.components.SettingRow
 import app.kultr.android.ui.components.TextInputDialog
 import app.kultr.android.ui.components.animatePlacement
+import app.kultr.android.ui.player.DevicesSettings
 import app.kultr.android.ui.theme.Kultr
 import app.kultr.core.settings.AccentMode
 import app.kultr.core.settings.CornerStyle
@@ -166,6 +168,7 @@ fun SettingsScreen(onAddServer: () -> Unit, onSignIn: (ServerProfile) -> Unit) {
         section(t("Offline and cache"), Icons.Rounded.DownloadForOffline) { OfflineSettings(settings, ::update) }
         section(t("Music on this phone"), Icons.Rounded.PhoneAndroid) { LocalMusicSettings() }
         section(t("Servers"), Icons.Rounded.Dns) { ServerSettings(onAddServer, onSignIn) }
+        section(t("Play on device"), Icons.Rounded.Devices) { DevicesSettings() }
         if (showEditing) section(t("Song editing"), Icons.Rounded.ContentCut) { EditingSettings() }
         section(t("Backup and reset"), Icons.Rounded.Backup) { BackupSettings(settings) }
         section(t("About"), Icons.Rounded.Info) { AboutSection() }

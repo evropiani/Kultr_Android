@@ -250,6 +250,10 @@ class PlaybackService : MediaLibraryService() {
                 )
             ) {
                 NowPlayingWidget.publish(this@PlaybackService, NowPlayingWidget.stateOf(player))
+                graph.hub.setActive(
+                    player.playWhenReady && player.mediaItemCount > 0 &&
+                        (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING),
+                )
             }
         }
     }
@@ -426,6 +430,13 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch { graph.hub.mixRequests.collect { engine.mixNow() } }
+        scope.launch {
+            graph.hub.volume.collect { percent ->
+                // Ears hear steps, not amplitudes: half way down the slider sounds like half.
+                val share = percent / 100f
+                decks.forEach { it.setMaster(share * share) }
+            }
+        }
         scope.launch { graph.hub.stationRequests.collect { stations.handle(it) } }
     }
 
@@ -564,11 +575,15 @@ class PlaybackService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         saveSession()
         // Keep going while something plays, here or on a Cast receiver.
-        if (!sessionPlayer.playWhenReady || sessionPlayer.mediaItemCount == 0) stopSelf()
+        if (!sessionPlayer.playWhenReady || sessionPlayer.mediaItemCount == 0) {
+            graph.devices.putAway()
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
         current = null
+        graph.hub.setActive(false)
         sessionPlayer.removeListener(widgetListener)
         sessionPlayer.removeListener(bannerListener)
         NowPlayingWidget.publish(this, NowPlayingWidget.stateOf(sessionPlayer).copy(playing = false))

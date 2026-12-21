@@ -1,5 +1,6 @@
 package app.kultr.core.api
 
+import app.kultr.core.connect.ServerLink
 import app.kultr.core.util.t
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
@@ -355,7 +356,10 @@ class SubsonicClient(
 
     // --------------------------------------------------------- playlists --
 
-    suspend fun getPlaylists(): List<Playlist> = request("getPlaylists").decodeList("playlists", "playlist")
+    /** The account's playlists, without the one that links devices for Play on device ([ServerLink]). */
+    suspend fun getPlaylists(): List<Playlist> = getEveryPlaylist().filterNot { it.comment.orEmpty().startsWith(ServerLink.MARK) }
+
+    suspend fun getEveryPlaylist(): List<Playlist> = request("getPlaylists").decodeList("playlists", "playlist")
 
     suspend fun getPlaylist(id: String): Playlist? =
         request("getPlaylist", listOf("id" to id), timeoutMs = 60_000).decode("playlist")

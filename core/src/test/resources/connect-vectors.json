@@ -1,0 +1,22 @@
+{
+  "room": "uLhHQJYDqcttC-nj8tUO4vIr59vZIFkiaQy0-VNGhVE",
+  "message": {
+    "k": "watch",
+    "s": "session",
+    "n": 1,
+    "on": true
+  },
+  "sealed": "gq_Kz6U7FVrxQAAcX_L8VV-g0zcKnklW4fFOyftYD9WipASWzfnSoRHnmjetJspN76Jg0qCxufuQ52SxeK-hnzSzwelYi1JI",
+  "linkSealed": "lq_Kz6U7FVrxQAAcXUo8i1K-DO3YRKIt0EwuisNpjuv4wSKXsw0gKpyENkWFYgGgxYqGBlPl2i3vVMHnxkqqFTAGUB3XWZfM",
+  "askerPub": "BNXpapSLlivzZYDp4atw52-qEFDEb1TQ_hThrWeK3B0_geV8Z4TVngYgpnYEXx2cHsKUnQhCxtZfrgK4gutHvqE",
+  "giverPub": "BE4vkm59Jj8SnKOKrVvOFSkSx_zvUeS7wcuzoy2MMG4Ir7ZMQfPT-0r--RSXJo5q2TcFvnDJD25Ug8unkE8zQKE",
+  "number": "4333",
+  "boxed": {
+    "s": "group secret",
+    "p": "link key"
+  },
+  "box": "q_Kz6U7FVrxQAAcXhvttnTvPNUzvDs3Fnl9aFe6uW5ZvAkdeFQNe0u1Kr7hlgRTjb039zahGdS0-VQY34UHu",
+  "code": "K7QM2XPD9FTA",
+  "codeRoom": "M13Iy4atA5XbWi6ihHktn5SOdvOx9qQQjYe7ne3wdoI",
+  "codeLinkKey": "9W5s49vD3_Mn3IBdmKLg0gB_BNVHmTq4xb5pupU2t2U"
+}

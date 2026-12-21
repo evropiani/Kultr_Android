@@ -70,12 +70,12 @@ class KultrActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        KultrApp.graph.player.connect()
+        KultrApp.graph.devices.setVisible(true)
     }
 
     override fun onStop() {
         super.onStop()
-        KultrApp.graph.player.disconnect()
+        KultrApp.graph.devices.setVisible(false)
     }
 
     override fun onNewIntent(intent: Intent) {

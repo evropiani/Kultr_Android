@@ -50,6 +50,20 @@ class PlaybackHub {
         _mixRequests.tryEmit(Unit)
     }
 
+    private val _active = MutableStateFlow(false)
+
+    /** Whether this phone plays (or its Cast receiver), with Kultr on screen or not. */
+    val active: StateFlow<Boolean> = _active.asStateFlow()
+
+    private val _volume = MutableStateFlow(100)
+
+    /** Kultr's own volume, 0 to 100, on top of the phone's. Full again whenever Kultr starts. */
+    val volume: StateFlow<Int> = _volume.asStateFlow()
+
+    fun setVolume(percent: Int) {
+        _volume.value = percent.coerceIn(0, 100)
+    }
+
     private val _station = MutableStateFlow<Station?>(null)
 
     /** The station playing: Karousel keeps to its rules instead of looking for similar music. */
@@ -65,6 +79,11 @@ class PlaybackHub {
     /** Set by the playback service only. */
     internal fun setStation(station: Station?) {
         _station.value = station
+    }
+
+    /** Set by the playback service only. */
+    internal fun setActive(active: Boolean) {
+        _active.value = active
     }
 
     fun publishTransition(info: TransitionInfo) {

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Favorite
@@ -153,11 +154,14 @@ fun NowPlayingScreen(state: PlayerUiState, onClose: () -> Unit) {
     val actions = LocalActions.current
     val graph = actions.graph
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    val transition by graph.hub.transition.collectAsStateWithLifecycle()
+    val transition by graph.player.transitionShown.collectAsStateWithLifecycle()
+    val controlled = controlledDevice()
     val downloaded by graph.offline.downloadedIds.collectAsStateWithLifecycle()
     val song = state.current
     val colors = Kultr.colors
-    var tab by rememberSaveable { mutableStateOf(PlayerTab.QUEUE) }
+    var chosenTab by rememberSaveable { mutableStateOf(PlayerTab.QUEUE) }
+    // InjeKt mixes where the music plays; its plan stays there.
+    val tab = if (controlled != null && chosenTab == PlayerTab.INJEKT) PlayerTab.QUEUE else chosenTab
     val listState = rememberLazyListState()
     val pull = rememberPullToDismiss(onClose)
 
@@ -212,7 +216,7 @@ fun NowPlayingScreen(state: PlayerUiState, onClose: () -> Unit) {
         ) {
             item(key = "header") {
                 Column(Modifier.statusBarsPadding().padding(horizontal = 20.dp)) {
-                    PlayerTopBar(current, settings.injektEnabled, downloaded.contains(current.id), onClose)
+                    PlayerTopBar(current, settings.injektEnabled, downloaded.contains(current.id), controlled, onClose)
                     // Kultr Studio decides the order, and which parts show.
                     settings.playerBlocks.forEach { block ->
                         when (block) {
@@ -248,9 +252,11 @@ fun NowPlayingScreen(state: PlayerUiState, onClose: () -> Unit) {
                     }
                     Spacer(Modifier.height(12.dp))
                     Segmented(
-                        options = PlayerTab.entries.filter { it != PlayerTab.LYRICS || settings.showLyrics }.map { it to it.label },
+                        options = PlayerTab.entries
+                            .filter { (it != PlayerTab.LYRICS || settings.showLyrics) && (it != PlayerTab.INJEKT || controlled == null) }
+                            .map { it to it.label },
                         selected = tab,
-                        onSelect = { tab = it },
+                        onSelect = { chosenTab = it },
                     )
                     Spacer(Modifier.height(12.dp))
                 }
@@ -353,7 +359,7 @@ private fun SongFacts(current: Song, template: String, onClose: () -> Unit) {
 }
 
 @Composable
-private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, onClose: () -> Unit) {
+private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, controlled: String?, onClose: () -> Unit) {
     val actions = LocalActions.current
     var menu by remember { mutableStateOf(false) }
     val editing = actions.graph.editing
@@ -361,22 +367,36 @@ private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, onC
     val profile by actions.graph.auth.active.collectAsStateWithLifecycle()
     Row(verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = t("Close player")) }
-        Eyebrow(if (song.isRadio) t("Internet radio") else song.album ?: t("Now playing"), Modifier.weight(1f))
-        Pill(
-            if (injektOn) t("InjeKt on") else t("InjeKt off"),
-            onClick = { actions.graph.settings.update { it.copy(injektEnabled = !it.injektEnabled) } },
-            icon = Icons.Rounded.AutoAwesome,
-            accent = injektOn,
-        )
-        CastButton(tint = Kultr.colors.ink)
+        if (controlled != null) {
+            // Which device plays matters more here than the album, which is under the title too.
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                Pill(t("Playing on %@", controlled), onClick = { actions.graph.devices.sheetOpen.value = true }, icon = Icons.Rounded.Devices)
+            }
+        } else {
+            Eyebrow(if (song.isRadio) t("Internet radio") else song.album ?: t("Now playing"), Modifier.weight(1f))
+            Pill(
+                if (injektOn) t("InjeKt on") else t("InjeKt off"),
+                onClick = { actions.graph.settings.update { it.copy(injektEnabled = !it.injektEnabled) } },
+                icon = Icons.Rounded.AutoAwesome,
+                accent = injektOn,
+            )
+            CastButton(tint = Kultr.colors.ink)
+        }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = t("More")) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
-                    text = { Text(t("Sleep timer…")) },
-                    leadingIcon = { Icon(Icons.Rounded.Bedtime, null) },
-                    onClick = { menu = false; actions.dialogs.sleepTimer = true },
+                    text = { Text(t("Play on device…")) },
+                    leadingIcon = { Icon(Icons.Rounded.Devices, null) },
+                    onClick = { menu = false; actions.graph.devices.sheetOpen.value = true },
                 )
+                if (controlled == null) {
+                    DropdownMenuItem(
+                        text = { Text(t("Sleep timer…")) },
+                        leadingIcon = { Icon(Icons.Rounded.Bedtime, null) },
+                        onClick = { menu = false; actions.dialogs.sleepTimer = true },
+                    )
+                }
                 if (!song.isRadio) {
                     DropdownMenuItem(
                         text = { Text(t("Add to playlist…")) },
@@ -417,11 +437,19 @@ private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, onC
                         )
                     }
                 }
-                DropdownMenuItem(
-                    text = { Text(t("Stop and clear queue")) },
-                    leadingIcon = { Icon(Icons.Rounded.Close, null) },
-                    onClick = { menu = false; actions.graph.player.stop(); onClose() },
-                )
+                if (controlled != null) {
+                    DropdownMenuItem(
+                        text = { Text(t("Stop controlling it")) },
+                        leadingIcon = { Icon(Icons.Rounded.Close, null) },
+                        onClick = { menu = false; actions.graph.devices.center.letGo() },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text(t("Stop and clear queue")) },
+                        leadingIcon = { Icon(Icons.Rounded.Close, null) },
+                        onClick = { menu = false; actions.graph.player.stop(); onClose() },
+                    )
+                }
             }
         }
     }
@@ -531,7 +559,7 @@ private fun Transport(state: PlayerUiState, song: Song) {
                 .combinedClickable(
                     onClick = { player.next() },
                     onLongClick = {
-                        actions.graph.hub.mixNow()
+                        player.mixNow()
                         actions.graph.messages.show(t("Mixing into the next track"))
                     },
                     onLongClickLabel = t("Mix into the next track"),
@@ -565,10 +593,13 @@ private fun Transport(state: PlayerUiState, song: Song) {
                 )
             }
         }
-        val timer by actions.graph.hub.sleepTimer.collectAsStateWithLifecycle()
-        IconButton(onClick = { actions.dialogs.sleepTimer = true }) {
-            Icon(Icons.Rounded.Bedtime, contentDescription = t("Sleep timer"), tint = if (timer != null) colors.accent else colors.ink2)
+        if (controlledDevice() == null) {
+            val timer by actions.graph.hub.sleepTimer.collectAsStateWithLifecycle()
+            IconButton(onClick = { actions.dialogs.sleepTimer = true }) {
+                Icon(Icons.Rounded.Bedtime, contentDescription = t("Sleep timer"), tint = if (timer != null) colors.accent else colors.ink2)
+            }
         }
+        DevicesButton()
     }
 }
 
@@ -635,7 +666,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.queueItems(state: Pla
     } else {
         item(key = "karousel-head") {
             val settings by LocalActions.current.graph.settings.settings.collectAsStateWithLifecycle()
-            if (settings.karousel && state.current?.isRadio != true) {
+            if ((state.karousel ?: settings.karousel) && state.current?.isRadio != true) {
                 KarouselHeading(t("On: when the queue runs out, music like it keeps playing."))
             }
         }
