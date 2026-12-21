@@ -822,11 +822,11 @@ private fun AboutSection() {
     SettingRow(t("Source"), hint = "github.com/evropiani/Kultr_Android — issues and pull requests welcome.", onClick = {
         open("https://github.com/evropiani/Kultr_Android")
     })
-    SettingRow(t("Website"), hint = "kultr.cc", onClick = { open(WEBSITE) })
+    SettingRow(t("Website"), hint = "evropiani.com", onClick = { open(WEBSITE) })
     SettingRow(t("Get in touch"), hint = t("Questions, ideas, or something broken."), onClick = { open(DISCORD) }) {
         Pill("@evropiani", icon = BrandIcons.Discord, onClick = { open(DISCORD) })
     }
 }
 
-private const val WEBSITE = "https://kultr.cc/"
+private const val WEBSITE = "https://evropiani.com/Kultr/"
 private const val DISCORD = "https://discord.com/users/319246364246540288"
