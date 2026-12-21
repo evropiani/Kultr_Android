@@ -49,6 +49,14 @@ private class PretendServers : Dispatcher() {
     /** Everything the messenger saw, which has to be sealed. */
     val passed = ArrayList<String>()
 
+    /** While on, messages wait here instead of being passed on. */
+    private var held: ArrayList<() -> Unit>? = null
+
+    fun hold(on: Boolean) = synchronized(peers) {
+        held?.forEach { it() }
+        held = if (on) ArrayList() else null
+    }
+
     override fun dispatch(request: RecordedRequest): MockResponse {
         val room = request.url.encodedPath.substringAfter("/v1/room/", "")
         return if (room.isNotEmpty()) MockResponse.Builder().webSocketUpgrade(listener(room)).build() else navidrome(request)
@@ -65,7 +73,7 @@ private class PretendServers : Dispatcher() {
             peers += me
         }
 
-        override fun onMessage(webSocket: WebSocket, text: String) = synchronized(peers) {
+        override fun onMessage(webSocket: WebSocket, text: String): Unit = synchronized(peers) {
             if (text == "ping") {
                 webSocket.send("pong")
                 return
@@ -74,7 +82,11 @@ private class PretendServers : Dispatcher() {
             val message = parcel.getValue("m").jsonPrimitive.content
             val to = parcel["to"]?.jsonPrimitive?.content
             passed += message
-            others().filter { to == null || it.name == to }.forEach { it.socket.send(buildJsonObject { put("from", me.name); put("m", message) }.toString()) }
+            val pass = {
+                others().filter { to == null || it.name == to }.forEach { it.socket.send(buildJsonObject { put("from", me.name); put("m", message) }.toString()) }
+            }
+            val waiting = held
+            if (waiting != null) waiting += pass else pass()
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -311,6 +323,38 @@ class DeviceCenterTest {
         laptop.center.playOn(phone.center.id)
         until("the phone plays") { phone.player.picture.playing == Playing.PLAYING && phone.state.controlling == null }
         until("from the laptop") { laptop.state.controlling == phone.center.id }
+    }
+
+    @Test
+    fun slowAnswersDontLoseTheRemote() = run {
+        val phone = device("Phone")
+        val laptop = device("Laptop")
+        link(phone, laptop)
+        laptop.player.start(songs.take(6), 0, "")
+        until("the phone hears of it") { phone.state.devices.single().isPlaying }
+        phone.center.playOn(laptop.center.id)
+        until("the queue") { phone.ids()?.size == 6 }
+
+        // The laptop looks around twice, and the second answer takes until after the first look has ended.
+        laptop.center.lookAround()
+        delay(DeviceCenter.ANSWER_MS - 300)
+        servers.hold(true)
+        laptop.center.lookAround()
+        delay(600)
+        assertEquals(1, laptop.state.devices.size, "the phone answered the first look")
+        servers.hold(false)
+        laptop.player.remove(5)
+        until("the phone hears of changes") { phone.ids()?.size == 5 }
+
+        // An answer that takes too long: gone from the list for a moment, but still the remote control.
+        delay(DeviceCenter.ANSWER_MS)
+        servers.hold(true)
+        laptop.center.lookAround()
+        until("taken for gone") { laptop.state.devices.isEmpty() }
+        servers.hold(false)
+        meet(phone, laptop)
+        laptop.player.remove(4)
+        until("the phone still hears of changes") { phone.ids()?.size == 4 }
     }
 
     @Test

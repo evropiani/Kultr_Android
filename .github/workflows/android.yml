@@ -114,6 +114,12 @@ jobs:
           adb shell settings put global window_animation_scale 0
           .github/e2e/run.sh
 
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: play-on-device
+          path: shots
+
       # The pictures and logs, on a branch of their own.
       - name: Keep the pictures
         if: always() && github.ref != 'refs/heads/main'

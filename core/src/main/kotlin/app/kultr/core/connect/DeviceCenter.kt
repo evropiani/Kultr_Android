@@ -177,7 +177,10 @@ class DeviceCenter(
     private var me: Me? = null
     private var group: Group? = null
     private var retry: Job? = null
-    private val answered = HashSet<String>()
+
+    /** How often this device has looked around, and the last look each device answered. */
+    private var looks = 0
+    private val answered = HashMap<String, Int>()
     private val doors = HashMap<String, Door>()
 
     /** Devices just refused aren't asked about again right away. */
@@ -384,7 +387,11 @@ class DeviceCenter(
             }
 
             override fun onMessage(from: String, message: String) = receive(from, message)
-            override fun onLeft(connection: String) = gone(connection)
+            override fun onLeft(connection: String) {
+                watchers -= connection
+                gone(connection)
+            }
+
             override fun onDown() {
                 if (now.phase == DevicePhase.READY) show { it.copy(phase = DevicePhase.OFFLINE) }
             }
@@ -411,11 +418,11 @@ class DeviceCenter(
     fun lookAround() {
         if (now.phase != DevicePhase.READY) return
         val before = now.devices
-        answered.clear()
+        val look = ++looks
         greet(askBack = true)
         scope.after(ANSWER_MS) {
             for (old in before) {
-                if (old.id in answered) continue
+                if ((answered[old.id] ?: 0) >= look) continue
                 now.devices.firstOrNull { it.id == old.id && it.session == old.session }?.let { gone(it.connection) }
             }
         }
@@ -464,7 +471,7 @@ class DeviceCenter(
 
     private fun heardHello(connection: String, hello: ConnectMessage) {
         val id = hello.id ?: return
-        answered += id
+        answered[id] = looks
         val old = now.devices.firstOrNull { it.id == id }
         val device = LinkedDevice(
             id = id,
@@ -496,8 +503,8 @@ class DeviceCenter(
         if (device !in list) saveKnown(here.id, list.filter { it.id != device.id } + device)
     }
 
+    /** Off the list. One that was only slow to answer still hears of changes. */
     private fun gone(connection: String) {
-        watchers -= connection
         val device = now.devices.firstOrNull { it.connection == connection } ?: return
         show { state -> state.copy(devices = state.devices.filter { it.connection != connection }) }
         // It may only have changed networks.
@@ -1204,7 +1211,7 @@ class DeviceCenter(
             tell(ConnectMessage.add(songs.take(ConnectProtocol.WINDOW).map { SongRef.of(it) }, next))
     }
 
-    private companion object {
+    internal companion object {
         const val SAVE_KEY = "devices"
         const val NAME_LENGTH = 60
         const val ANSWER_MS = 2_500L
