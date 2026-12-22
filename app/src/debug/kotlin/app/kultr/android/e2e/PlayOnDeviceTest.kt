@@ -96,7 +96,7 @@ class PlayOnDeviceTest : BroadcastReceiver() {
         if (!wait(60) { state().requests.isNotEmpty() }) return "nobody asked"
         val laptop = state().requests.first().id
         picture("ask")
-        center.answer(laptop, allow = true)
+        center.answer(state().requests.first().q, allow = true)
         if (!wait(20) { state().devices.any { it.id == laptop } }) return "the laptop didn't come in"
 
         // Being controlled: the laptop turns the volume down, and up again when it is done.

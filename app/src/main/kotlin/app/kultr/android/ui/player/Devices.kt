@@ -132,7 +132,8 @@ fun DevicesSheetHost() {
     val devices = KultrApp.graph.devices
     val state = rememberDevices()
     val open by devices.sheetOpen.collectAsStateWithLifecycle()
-    if (!open && state.requests.isEmpty()) return
+    val confirming = state.phase == DevicePhase.CONFIRMING
+    if (!open && state.requests.isEmpty() && !confirming) return
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     fun close() {
@@ -142,6 +143,7 @@ fun DevicesSheetHost() {
         onDismissRequest = {
             devices.sheetOpen.value = false
             devices.center.ignoreRequests()
+            devices.center.confirmLink(false)
         },
         sheetState = sheet,
         containerColor = Kultr.colors.elevated,
@@ -155,7 +157,11 @@ fun DevicesSheetHost() {
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             val request = state.requests.firstOrNull()
-            if (request != null) AllowDevice(request) else DevicesPanel(state, onDone = ::close)
+            when {
+                request != null -> AllowDevice(request)
+                confirming -> ConfirmLink(state.number.orEmpty())
+                else -> DevicesPanel(state, onDone = ::close)
+            }
         }
     }
 }
@@ -355,19 +361,22 @@ private fun Linking(state: DevicesState) {
                 Small(t("Connecting…"))
             }
             state.phase == DevicePhase.OFFLINE -> Small(t("No connection to the other devices right now. Kultr keeps trying."))
+            state.phase == DevicePhase.CONFIRMING -> Small(t("One of your devices let this one in."))
             state.phase == DevicePhase.DENIED -> {
                 Small(t("This device was not allowed."))
                 Pill(t("Ask again"), onClick = { center.askAgain() })
             }
             state.phase == DevicePhase.ASKING -> {
+                val number = state.number
                 Body(
-                    if (state.company) {
-                        t("One of your linked devices has to let this one in. Kultr asks there now; allow it if it shows this number:")
-                    } else {
-                        t("One of your linked devices has to let this one in. Open Kultr there and allow it when it shows this number:")
+                    when {
+                        number != null -> t("One of your linked devices has to let this one in. Kultr asks there now; allow it if it shows this number:")
+                        state.unanswered -> t("Your linked devices don’t answer. This works once Kultr is up to date on them too.")
+                        state.company -> t("Asking your linked devices…")
+                        else -> t("One of your linked devices has to let this one in. Open Kultr there.")
                     },
                 )
-                Big(state.number.orEmpty())
+                if (number != null) Big(ConnectCrypto.showNumber(number))
                 EnterCode { typing = true }
                 if (!local) TextButton(onClick = { confirming = true }) { Text(t("I don’t have those devices any more"), color = Kultr.colors.ink2) }
             }
@@ -449,14 +458,32 @@ private fun AllowDevice(request: JoinRequest) {
     Body(
         t("“%@” wants to be linked for “Play on device”. Your devices can then see what the others play and control them. Allow it only if it is yours and shows this number:", request.name),
     )
-    Big(request.number)
+    Big(ConnectCrypto.showNumber(request.number))
     FlowRow(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Pill(t("Don’t allow"), onClick = { center.answer(request.id, allow = false) })
-        Pill(t("Allow"), icon = Icons.Rounded.Check, accent = true, onClick = { center.answer(request.id, allow = true) })
+        Pill(t("Don’t allow"), onClick = { center.answer(request.q, allow = false) })
+        Pill(t("Allow"), icon = Icons.Rounded.Check, accent = true, onClick = { center.answer(request.q, allow = true) })
+    }
+}
+
+/** "Did you just allow this device?", on the one that was let in. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConfirmLink(number: String) {
+    val center = KultrApp.graph.devices.center
+    Title(t("Did you just allow this device?"))
+    Body(t("A device let this one in for “Play on device”. Say yes only if you pressed “Allow” there yourself, and it showed this number:"))
+    Big(ConnectCrypto.showNumber(number))
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Pill(t("No"), onClick = { center.confirmLink(false) })
+        Pill(t("Yes, link it"), icon = Icons.Rounded.Check, accent = true, onClick = { center.confirmLink(true) })
     }
 }
 

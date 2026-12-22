@@ -1,6 +1,7 @@
 package app.kultr.core.connect
 
 import java.math.BigInteger
+import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
 import java.security.KeyFactory
@@ -137,12 +138,37 @@ object ConnectCrypto {
         return decrypt(sealed, key, "allow:$id")
     }
 
-    /** Four digits both screens show while a device asks to be let in, so you can see it is the same one. */
-    fun checkNumber(pub: String): String {
-        val digest = sha256(bytes(pub) ?: ByteArray(0))
-        val number = (0..2).fold(0) { sum, i -> (sum shl 8) or (digest[i].toInt() and 0xff) } % 10_000
-        return number.toString().padStart(4, '0')
+    private const val CHECK = "kultr/check/2"
+
+    /**
+     * What a device says before anything else when it asks to be let in: it
+     * ties the device to its key and to [r] (16 random bytes) without showing
+     * them.
+     */
+    fun commitment(pub: String, r: ByteArray): String = base64url(sha256((bytes(pub) ?: ByteArray(0)) + r))
+
+    /**
+     * The group's answer to it. Only a device that has the group's [secret]
+     * can work it out, and only for this while ([step]), so nobody can collect
+     * answers beforehand. The same on every device of the group.
+     */
+    fun checkAnswer(secret: ByteArray, q: String, step: Long): ByteArray =
+        hkdf(secret, CHECK, salt = (bytes(q) ?: ByteArray(0)) + ByteBuffer.allocate(8).putLong(step).array())
+
+    /**
+     * Six digits both screens show, so you can see it is the same device.
+     * When the asking device had to settle on its key it couldn't know the
+     * answer, and the answer was given before the key was shown: nobody in
+     * between gets to try keys until the number fits.
+     */
+    fun checkNumber(q: String, r: ByteArray, answer: ByteArray): String {
+        val digest = sha256(CHECK.toByteArray() + (bytes(q) ?: ByteArray(0)) + r + answer)
+        val number = (ByteBuffer.wrap(digest).int.toLong() and 0xffffffffL) % 1_000_000
+        return number.toString().padStart(6, '0')
     }
+
+    /** 123 456 */
+    fun showNumber(number: String): String = number.chunked(3).joinToString(" ")
 
     // --------------------------------------------------------------- codes --
 

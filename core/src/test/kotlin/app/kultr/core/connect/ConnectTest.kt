@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import java.math.BigInteger
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
@@ -19,6 +20,8 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -68,7 +71,6 @@ class ConnectTest {
     fun boxesOpenOnlyForTheOneTheyAreFor() {
         val asker = keys("asker", vector("askerPub"))
         assertEquals(vector("askerPub"), ConnectCrypto.publicText(asker))
-        assertEquals(vector("number"), ConnectCrypto.checkNumber(vector("askerPub")))
         val opened = ConnectCrypto.openBox("device-1", asker, vector("giverPub"), vector("box"))
         assertEquals(vectors.getValue("boxed"), Json.parseToJsonElement(String(opened)))
 
@@ -80,6 +82,34 @@ class ConnectTest {
         // A point that isn't on the curve is refused.
         val off = ConnectCrypto.bytes(vector("giverPub"))!!.also { it[64] = (it[64] + 1).toByte() }
         assertFailsWith<GeneralSecurityException> { ConnectCrypto.openBox("device-1", asker, ConnectCrypto.base64url(off), vector("box")) }
+    }
+
+    @Test
+    fun numbersNobodyCanChoose() {
+        val r = ConnectCrypto.bytes(vector("r"))!!
+        val step = vectors.getValue("step").jsonPrimitive.long
+        assertEquals(vector("question"), ConnectCrypto.commitment(vector("askerPub"), r))
+        val answer = ConnectCrypto.checkAnswer(seed("group"), vector("question"), step)
+        assertEquals(vector("answer"), ConnectCrypto.base64url(answer))
+        assertEquals(vector("number"), ConnectCrypto.checkNumber(vector("question"), r, answer))
+        assertEquals("749 310", ConnectCrypto.showNumber(vector("number")))
+        // Another group, another time and another key give something else.
+        assertNotEquals(vector("answer"), ConnectCrypto.base64url(ConnectCrypto.checkAnswer(seed("other"), vector("question"), step)))
+        assertNotEquals(vector("answer"), ConnectCrypto.base64url(ConnectCrypto.checkAnswer(seed("group"), vector("question"), step + 1)))
+        assertNotEquals(vector("question"), ConnectCrypto.commitment(vector("giverPub"), r))
+    }
+
+    @Test
+    fun theDoorIsntRushed() {
+        val keeper = Doorkeeper()
+        val start = Doorkeeper.stepAt(1_780_000_000_000) * 600_000
+        repeat(Doorkeeper.QUESTIONS) { assertTrue(keeper.hears("q$it", start + it)) }
+        assertFalse(keeper.hears("one more", start + 1_000))
+        assertTrue(keeper.hears("q3", start + 1_000), "asking the same again is free")
+        assertTrue(keeper.hears("one more", start + 600_500), "after a while there is room again")
+        val step = Doorkeeper.stepAt(start)
+        assertTrue(Doorkeeper.timely(step, start + 600_000) && Doorkeeper.timely(step, start - 1))
+        assertFalse(Doorkeeper.timely(step, start + 1_200_000) || Doorkeeper.timely(step, start - 600_001))
     }
 
     @Test

@@ -31,7 +31,10 @@ enum class DevicePhase {
     OFF, CONNECTING,
 
     /** Waiting for a linked device to let this one in. */
-    ASKING, DENIED,
+    ASKING,
+
+    /** Let in, says a device: the person has to say whether that was them. */
+    CONFIRMING, DENIED,
 
     /** The device's own music, and no device linked yet. */
     UNLINKED, OFFLINE, READY,
@@ -55,7 +58,14 @@ data class LinkedDevice(
 }
 
 /** A device asking to be let in. */
-data class JoinRequest(val id: String, val name: String, val os: String, val number: String)
+data class JoinRequest(
+    /** Which question this is: a device that asks twice is two of them. */
+    val q: String,
+    val id: String,
+    val name: String,
+    val os: String,
+    val number: String,
+)
 
 @Serializable
 data class KnownDevice(val id: String, val name: String, val os: String)
@@ -68,6 +78,8 @@ data class DevicesState(
     val number: String? = null,
     /** Whether anyone is there to let it in. */
     val company: Boolean = false,
+    /** Someone is there, but it doesn't answer: an older Kultr. */
+    val unanswered: Boolean = false,
     val devices: List<LinkedDevice> = emptyList(),
     /** Devices linked at some time, connected now or not. */
     val known: List<KnownDevice> = emptyList(),
@@ -141,7 +153,7 @@ class DeviceCenter(
     }
 
     /** Where asking happens: the group's own room, or the one a code opened. */
-    private class Door(val line: MessengerLine, val lock: ConnectLock, val pub: String)
+    private class Door(val line: MessengerLine, val lock: ConnectLock, val id: String, val pub: String, val from: String)
 
     /** A song of the controlled device's queue as shown here. */
     private class Shown(
@@ -181,10 +193,19 @@ class DeviceCenter(
     /** How often this device has looked around, and the last look each device answered. */
     private var looks = 0
     private val answered = HashMap<String, Int>()
-    private val doors = HashMap<String, Door>()
 
-    /** Devices just refused aren't asked about again right away. */
-    private val refused = HashMap<String, Double>()
+    /** Who waits to be let in, by question. */
+    private val doors = LinkedHashMap<String, Door>()
+
+    /** Questions that were refused aren't shown again. */
+    private val refused = HashSet<String>()
+
+    /** Counts the questions in the group's own room, across reconnects. */
+    private val keeper = Doorkeeper()
+    private var oldKultrAt = Double.NEGATIVE_INFINITY
+
+    /** A group this device was let into, until the person says that it was them, and the turn that was in. */
+    private var offered: Pair<Group, Int>? = null
     private var codeLine: MessengerLine? = null
     private var codeTimer: Job? = null
     private var asleep = false
@@ -285,10 +306,12 @@ class DeviceCenter(
         line = null
         me = null
         group = null
+        offered = null
+        doors.clear()
         watchers.clear()
         show {
             it.copy(
-                phase = DevicePhase.OFF, number = null, company = false, devices = emptyList(), known = emptyList(), requests = emptyList(), busy = null,
+                phase = DevicePhase.OFF, number = null, company = false, unanswered = false, devices = emptyList(), known = emptyList(), requests = emptyList(), busy = null,
             )
         }
     }
@@ -373,7 +396,8 @@ class DeviceCenter(
         val keys = ConnectCrypto.newKeys()
         line?.close()
         me = null
-        show { it.copy(phase = DevicePhase.CONNECTING, number = null, devices = emptyList(), requests = emptyList()) }
+        doors.clear()
+        show { it.copy(phase = DevicePhase.CONNECTING, number = null, unanswered = false, devices = emptyList(), requests = emptyList()) }
         line = MessengerLine(host.http, messenger, lock.room, scope, object : MessengerLine.Events {
             override fun onOpen(others: List<String>) {
                 // A new session each time: what was said to the last one is void.
@@ -389,6 +413,7 @@ class DeviceCenter(
             override fun onMessage(from: String, message: String) = receive(from, message)
             override fun onLeft(connection: String) {
                 watchers -= connection
+                forgetRequests(connection)
                 gone(connection)
             }
 
@@ -432,7 +457,7 @@ class DeviceCenter(
         val reader = me ?: return
         val through = line ?: return
         if (reader.link.fits(sealed)) {
-            reader.link.read(sealed)?.let { heardAtTheDoor(it, through, reader.link) }
+            reader.link.read(sealed)?.let { heardAtTheDoor(from, it, through, reader.link, keeper) }
             return
         }
         val message = reader.lock.read(sealed) ?: return
@@ -529,47 +554,113 @@ class DeviceCenter(
         val lock = ConnectLock.link(room, key)
         val keys = ConnectCrypto.newKeys()
         val pub = ConnectCrypto.publicText(keys)
+        val r = ConnectCrypto.randomBytes(16)
+        val q = ConnectCrypto.commitment(pub, r)
         val session = ConnectCrypto.newSession()
         var count = 0
+        var checked: ConnectMessage? = null
+        var checkedAt = 0.0
+        var silent: Job? = null
         line?.close()
         me = null
         group = null
         show {
             it.copy(
-                phase = DevicePhase.ASKING, number = ConnectCrypto.checkNumber(pub), company = false, devices = emptyList(), requests = emptyList(),
+                phase = DevicePhase.ASKING, number = null, company = false, unanswered = false, devices = emptyList(), requests = emptyList(),
             )
         }
-        line = MessengerLine(host.http, messenger, room, scope, object : MessengerLine.Events {
+        lateinit var through: MessengerLine
+        through = MessengerLine(host.http, messenger, room, scope, object : MessengerLine.Events {
+            private val current get() = mine == turn && line === through && now.phase == DevicePhase.ASKING
+
             private fun knock() {
-                if (mine == turn && now.phase == DevicePhase.ASKING) line?.send(lock.seal(introduction("ask", pub).copy(s = session, n = ++count)))
+                if (!current) return
+                val answer = checked
+                // The answer only counts for a while. A new question brings a new number.
+                if (answer != null && time() - checkedAt > 9 * 60_000) return ask(room, key, account)
+                var message = ConnectMessage("ask", s = session, n = ++count, id = saved.id, name = now.name, os = host.os, q = q)
+                if (answer != null) message = message.copy(pub = pub, r = ConnectCrypto.base64url(r), t = answer.t)
+                through.send(lock.seal(message))
+                silent?.cancel()
+                if (answer == null) {
+                    silent = scope.after(SILENT_MS) {
+                        if (current && checked == null && now.company) show { it.copy(unanswered = true) }
+                    }
+                }
             }
 
             override fun onOpen(others: List<String>) {
+                if (!current) return
                 show { it.copy(company = others.isNotEmpty()) }
                 knock()
             }
 
             // Someone opened Kultr on another device: it hasn't heard the question.
             override fun onJoined(connection: String) {
+                if (!current) return
                 show { it.copy(company = true) }
                 knock()
             }
 
             override fun onMessage(from: String, message: String) {
                 val answer = lock.read(message)
-                if (answer == null || mine != turn || answer.k == "ask" || answer.to != saved.id) return
-                if (answer.k == "deny") {
-                    show { it.copy(phase = DevicePhase.DENIED) }
-                    return
+                if (answer == null || !current || answer.k == "ask" || answer.to != saved.id || answer.q != q) return
+                when (answer.k) {
+                    "check" -> {
+                        // The first answer counts: another one can't change the number.
+                        if (checked != null) return
+                        val given = ConnectCrypto.bytes(answer.a.orEmpty()) ?: return
+                        checked = answer
+                        checkedAt = time()
+                        show { it.copy(number = ConnectCrypto.checkNumber(q, r, given), unanswered = false) }
+                        knock()
+                    }
+                    "deny" -> show { it.copy(phase = DevicePhase.DENIED) }
+                    "allow" -> {
+                        // Nobody can have compared a number that wasn't shown yet.
+                        val check = checked ?: return
+                        val given = opened(answer, keys) ?: return
+                        val joined = Group(given.s, given.p, account)
+                        // The number came from this group, and nobody in between.
+                        if (ConnectCrypto.base64url(ConnectCrypto.checkAnswer(joined.secretBytes, q, check.t ?: return)) != check.a) return
+                        // Only the account's own devices know the secret this room is made from.
+                        if (account && joined.room != room) return
+                        if (!account) {
+                            // Whoever has the code is the device that showed it.
+                            meet(joined)
+                            linked()
+                            return
+                        }
+                        // Everyone who can change the account's playlists could have led this
+                        // device to a group of their own. Only the person knows better.
+                        offered = joined to mine
+                        line?.close()
+                        line = null
+                        show { it.copy(phase = DevicePhase.CONFIRMING) }
+                    }
                 }
-                val given = opened(answer, keys) ?: return
-                val joined = Group(given.s, given.p, account)
-                // Only the account's own devices know the secret this room is made from.
-                if (account && joined.room != room) return
-                meet(joined)
-                host.message(t("This device is linked. Your devices are under “Play on device”."), Kind.SUCCESS)
             }
-        }).also { if (asleep) it.close() }
+        })
+        line = through
+        if (asleep) through.close()
+    }
+
+    private fun linked() = host.message(t("This device is linked. Your devices are under “Play on device”."), Kind.SUCCESS)
+
+    /** The answer to "Did you just allow this device?" */
+    fun confirmLink(yes: Boolean) {
+        val (joined, mine) = offered ?: return
+        offered = null
+        if (mine != turn || now.phase != DevicePhase.CONFIRMING) return
+        if (yes) {
+            meet(joined)
+            linked()
+            return
+        }
+        show { it.copy(phase = DevicePhase.DENIED) }
+        host.message(
+            t("Not linked. If none of your devices asked you, someone else can get into your Navidrome account: change its password."), Kind.WARNING,
+        )
     }
 
     /** The handover inside an `allow` or `moved`, or null when it isn't one for this device. */
@@ -579,43 +670,81 @@ class DeviceCenter(
 
     private fun handover(group: Group): ByteArray = json.encodeToString(Handover.serializer(), Handover(group.secret, group.link)).toByteArray()
 
-    private fun heardAtTheDoor(message: ConnectMessage, through: MessengerLine, lock: ConnectLock) {
+    private fun closeRequests(questions: Collection<String>) {
+        if (questions.isEmpty()) return
+        doors.keys.removeAll(questions.toSet())
+        show { state -> state.copy(requests = state.requests.filter { it.q !in questions }) }
+    }
+
+    private fun forgetRequests(connection: String) = closeRequests(doors.filterValues { it.from == connection }.keys.toList())
+
+    private fun heardAtTheDoor(from: String, message: ConnectMessage, through: MessengerLine, lock: ConnectLock, keeper: Doorkeeper) {
+        if (message.k == "check") return
         if (message.k != "ask") {
             // Answered on another device.
-            show { state -> state.copy(requests = state.requests.filter { it.id != message.to }) }
+            val question = message.q ?: return
+            if (doors[question]?.id == message.to) closeRequests(listOf(question))
             return
         }
         val id = message.id ?: return
-        val pub = message.pub ?: return
-        if (id == saved.id || (refused[id] ?: 0.0) > time()) return
-        doors[id] = Door(through, lock, pub)
-        val request = JoinRequest(id, message.name.orEmpty().take(NAME_LENGTH), message.os.orEmpty(), ConnectCrypto.checkNumber(pub))
-        show { state -> state.copy(requests = (state.requests.filter { it.id != id } + request).takeLast(5)) }
+        val here = group ?: return
+        if (id == saved.id) return
+        val q = message.q
+        if (q == null) {
+            // Up to 2.5, a device in between could have made the numbers match.
+            if (time() - oldKultrAt > 10 * 60_000) {
+                host.message(
+                    t("“%@” wants to be linked for “Play on device”, but its Kultr is too old. Update it first.", message.name.orEmpty().take(NAME_LENGTH)),
+                    Kind.WARNING,
+                )
+            }
+            oldKultrAt = time()
+            return
+        }
+        val clock = System.currentTimeMillis()
+        if (q in refused || !keeper.hears(q, clock)) return
+        val pub = message.pub
+        if (pub == null) {
+            val step = Doorkeeper.stepAt(clock)
+            val answer = ConnectCrypto.base64url(ConnectCrypto.checkAnswer(here.secretBytes, q, step))
+            through.send(lock.seal(ConnectMessage("check", s = ConnectCrypto.newSession(), n = 1, to = id, q = q, t = step, a = answer)), from)
+            return
+        }
+        val r = ConnectCrypto.bytes(message.r.orEmpty()) ?: return
+        val step = message.t ?: return
+        if (!Doorkeeper.timely(step, clock) || ConnectCrypto.commitment(pub, r) != q) return
+        val number = ConnectCrypto.checkNumber(q, r, ConnectCrypto.checkAnswer(here.secretBytes, q, step))
+        // One for each connection, and none that pushes another off the screen.
+        closeRequests(doors.filter { (other, door) -> other != q && door.from == from }.keys.toList())
+        if (q !in doors && doors.size >= Doorkeeper.WAITING) return
+        doors[q] = Door(through, lock, id, pub, from)
+        val request = JoinRequest(q, id, message.name.orEmpty().take(NAME_LENGTH), message.os.orEmpty(), number)
+        show { state ->
+            val known = state.requests.any { it.q == q }
+            state.copy(requests = if (known) state.requests.map { if (it.q == q) request else it } else state.requests + request)
+        }
     }
 
-    /** The answer to "Allow this device?" */
-    fun answer(id: String, allow: Boolean) {
-        val door = doors.remove(id)
-        show { state -> state.copy(requests = state.requests.filter { it.id != id }) }
+    /** The answer to "Allow this device?" about the question [q]. */
+    fun answer(q: String, allow: Boolean) {
+        val door = doors[q]
+        closeRequests(listOf(q))
         val here = group
         if (door == null || here == null) return
-        var message = ConnectMessage(if (allow) "allow" else "deny", s = ConnectCrypto.newSession(), n = 1, to = id)
+        var message = ConnectMessage(if (allow) "allow" else "deny", s = ConnectCrypto.newSession(), n = 1, to = door.id, q = q)
         if (allow) {
-            val made = runCatching { ConnectCrypto.boxFor(id, door.pub, handover(here)) }.getOrNull() ?: return
+            val made = runCatching { ConnectCrypto.boxFor(door.id, door.pub, handover(here)) }.getOrNull() ?: return
             message = message.copy(pub = made.pub, box = made.box)
         } else {
-            refused[id] = time() + 10_000
+            refused += q
         }
         door.line.send(door.lock.seal(message))
-        // The code has done its work.
-        if (allow && door.line === codeLine) hideCode()
+        // The code has done its work. Through the account, the other end asks back.
+        if (allow) if (door.line === codeLine) hideCode() else host.message(t("Now confirm it on the other device."), Kind.INFO)
     }
 
     /** Leaves the question for another time, or another device. */
-    fun ignoreRequests() {
-        now.requests.forEach { doors.remove(it.id) }
-        show { it.copy(requests = emptyList()) }
-    }
+    fun ignoreRequests() = closeRequests(now.requests.map { it.q })
 
     // ------------------------------------------------------------- codes --
 
@@ -633,11 +762,14 @@ class DeviceCenter(
             val link = withContext(Dispatchers.Default) { ConnectCrypto.linkOfCode(code) }
             if (mine != turn || now.code != code) return@launch
             val lock = ConnectLock.link(link.room, link.key)
+            val codeKeeper = Doorkeeper()
             codeLine = MessengerLine(host.http, messenger, link.room, scope, object : MessengerLine.Events {
                 override fun onMessage(from: String, message: String) {
                     val through = codeLine ?: return
-                    lock.read(message)?.let { heardAtTheDoor(it, through, lock) }
+                    lock.read(message)?.let { heardAtTheDoor(from, it, through, lock, codeKeeper) }
                 }
+
+                override fun onLeft(connection: String) = forgetRequests(connection)
             })
             codeTimer = scope.after(CODE_MS, ::hideCode)
         }
@@ -719,36 +851,46 @@ class DeviceCenter(
      * that is connected is handed in a box only it can open; the removed one
      * is left with the old one. Devices that are off right now have to ask
      * again.
+     *
+     * The link in the account changes first: while it still leads to the old
+     * room, the removed device would find its way back to whoever comes there.
      */
     fun removeDevice(id: String) {
         val here = profile ?: return
         val old = group ?: return
         if (me == null) return
-        if (now.controlling == id) letGo()
+        val mine = turn
         val next = Group.new(old.account)
-        val devices = now.devices
-        for (device in devices) {
-            if (device.id == id) {
-                say(ConnectMessage("removed", to = id), device.connection)
-            } else {
-                val made = runCatching { ConnectCrypto.boxFor(device.id, device.pub, handover(next)) }.getOrNull() ?: continue
-                say(ConnectMessage("moved", to = device.id, pub = made.pub, box = made.box), device.connection)
-            }
-        }
-        saveKnown(here.id, saved.known[here.id].orEmpty().filter { known -> known.id != id && devices.any { it.id == known.id } })
-        val mine = ++turn
-        show { it.copy(phase = DevicePhase.CONNECTING) }
         scope.launch {
-            // The messages above are still on their way out.
-            delay(400)
-            val client = here.client
-            if (next.account && client != null) {
-                val written = attempt { client.writeLink(next.room, next.linkBytes, client.findLinks().firstOrNull()?.playlistId) }
+            if (next.account) {
+                val written = here.client?.let { client ->
+                    attempt { client.writeLink(next.room, next.linkBytes, client.findLinks().firstOrNull()?.playlistId) }
+                }
                 if (written == null) {
-                    host.message(t("Your server couldn’t be reached, so devices that are off right now may need a code to link again."), Kind.WARNING)
+                    host.message(t("Your server couldn’t be reached, so the device wasn’t removed. Try again when it answers."), Kind.WARNING)
+                    return@launch
                 }
             }
-            if (mine == turn) meet(next)
+            // Kept at once: from here on nobody else has the new secret.
+            host.saveSecret(groupKey(here.id), json.encodeToString(Group.serializer(), next))
+            // Another library was picked meanwhile, or the switch turned off.
+            if (mine != turn || group !== old) return@launch
+            if (now.controlling == id) letGo()
+            val devices = now.devices
+            for (device in devices) {
+                if (device.id == id) {
+                    say(ConnectMessage("removed", to = id), device.connection)
+                } else {
+                    val made = runCatching { ConnectCrypto.boxFor(device.id, device.pub, handover(next)) }.getOrNull() ?: continue
+                    say(ConnectMessage("moved", to = device.id, pub = made.pub, box = made.box), device.connection)
+                }
+            }
+            saveKnown(here.id, saved.known[here.id].orEmpty().filter { known -> known.id != id && devices.any { it.id == known.id } })
+            val then = ++turn
+            show { it.copy(phase = DevicePhase.CONNECTING) }
+            // The messages above are still on their way out.
+            delay(400)
+            if (then == turn) meet(next)
         }
     }
 
@@ -1215,6 +1357,7 @@ class DeviceCenter(
         const val SAVE_KEY = "devices"
         const val NAME_LENGTH = 60
         const val ANSWER_MS = 2_500L
+        const val SILENT_MS = 8_000L
         const val ORDER_MS = 8_000L
         const val LOAD_MS = 25_000L
         const val GRACE_MS = 15_000L

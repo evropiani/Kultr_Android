@@ -46,6 +46,10 @@ private class PretendServers : Dispatcher() {
     private var count = 0
     val playlists = LinkedHashMap<String, JsonObject>()
 
+    /** While off, Navidrome only gives errors. */
+    @Volatile
+    var answers = true
+
     /** Everything the messenger saw, which has to be sealed. */
     val passed = ArrayList<String>()
 
@@ -102,6 +106,7 @@ private class PretendServers : Dispatcher() {
     }
 
     private fun navidrome(request: RecordedRequest): MockResponse = synchronized(playlists) {
+        if (!answers) return MockResponse.Builder().code(503).build()
         fun param(name: String) = request.url.queryParameter(name)
         var more = buildJsonObject {}
         when (request.url.encodedPath.substringAfterLast('/')) {
@@ -246,8 +251,17 @@ class DeviceCenterTest {
         until("the second asks") { first.state.requests.isNotEmpty() }
         assertEquals(DevicePhase.ASKING, second.state.phase)
         assertEquals(second.state.number, first.state.requests.single().number)
-        first.center.answer(second.center.id, allow = true)
+        assertEquals(6, second.state.number!!.length)
+        letIn(first, second)
         meet(first, second)
+    }
+
+    /** "Allow" on one device, "Yes, link it" on the other. */
+    private suspend fun letIn(first: TestDevice, second: TestDevice) {
+        first.center.answer(first.state.requests.single().q, allow = true)
+        until("it asks back") { second.state.phase == DevicePhase.CONFIRMING }
+        assertTrue(first.told.any { "Now confirm it" in it })
+        second.center.confirmLink(true)
     }
 
     private suspend fun meet(vararg devices: TestDevice) = until("they see each other") {
@@ -365,7 +379,8 @@ class DeviceCenterTest {
         link(phone, laptop)
         old.center.setEnabled(true)
         until("both are asked") { phone.state.requests.isNotEmpty() && laptop.state.requests.isNotEmpty() }
-        laptop.center.answer(old.center.id, allow = true)
+        assertEquals(phone.state.requests, laptop.state.requests)
+        letIn(laptop, old)
         until("answered for both") { phone.state.requests.isEmpty() }
         meet(phone, laptop, old)
         val before = servers.playlists.values.single().toString()
@@ -378,9 +393,101 @@ class DeviceCenterTest {
         // It has to ask again.
         old.center.setEnabled(true)
         until("asks") { phone.state.requests.isNotEmpty() }
-        phone.center.answer(old.center.id, allow = false)
+        phone.center.answer(phone.state.requests.single().q, allow = false)
         until("refused") { old.state.phase == DevicePhase.DENIED }
         assertEquals(1, phone.state.devices.size)
+    }
+
+    @Test
+    fun removingNeedsTheServer() = run {
+        val phone = device("Phone")
+        val laptop = device("Laptop")
+        link(phone, laptop)
+        val before = servers.playlists.values.single().toString()
+        // As long as the account leads to the old group, the removed device would find it.
+        servers.answers = false
+        phone.center.removeDevice(laptop.center.id)
+        until("told") { phone.told.any { "wasn’t removed" in it } }
+        servers.answers = true
+        delay(600)
+        assertTrue(laptop.state.enabled)
+        assertEquals(DevicePhase.READY to 1, phone.state.phase to phone.state.devices.size)
+        assertEquals(before, servers.playlists.values.single().toString())
+        phone.center.removeDevice(laptop.center.id)
+        until("now it is") { !laptop.state.enabled }
+    }
+
+    @Test
+    fun aStrangersGroupAsksFirst() = run {
+        val phone = device("Phone")
+        val laptop = device("Laptop")
+        link(phone, laptop)
+        // Someone who can change the account's playlists leads devices to a group of their own, and lets everyone in.
+        val stranger = device("Phone")
+        servers.playlists.clear()
+        stranger.center.setEnabled(true)
+        until("the stranger is ready") { stranger.state.phase == DevicePhase.READY }
+        val tablet = device("Tablet")
+        tablet.center.setEnabled(true)
+        until("it asks the stranger") { stranger.state.requests.isNotEmpty() }
+        stranger.center.answer(stranger.state.requests.single().q, allow = true)
+        until("it asks back") { tablet.state.phase == DevicePhase.CONFIRMING }
+        assertTrue(tablet.state.devices.isEmpty() && stranger.state.devices.isEmpty())
+        tablet.center.confirmLink(false)
+        assertEquals(DevicePhase.DENIED, tablet.state.phase)
+        assertTrue(tablet.told.any { "change its password" in it })
+        delay(300)
+        assertTrue(stranger.state.devices.isEmpty())
+        assertEquals(1, phone.state.devices.size)
+    }
+
+    @Test
+    fun theDoorHoldsAgainstAFlood() = run {
+        val phone = device("Phone")
+        phone.center.setEnabled(true)
+        until("ready") { phone.state.phase == DevicePhase.READY && servers.playlists.isNotEmpty() }
+        // Anyone signed in to the account can read this.
+        val link = phone.library.client!!.findLinks().first()
+        val lock = ConnectLock.link(link.room, link.key)
+        var opened = false
+        val checks = ArrayList<ConnectMessage>()
+        val line = MessengerLine(TestDevice.client, "ws://127.0.0.1:${web.port}", link.room, scope, object : MessengerLine.Events {
+            override fun onOpen(others: List<String>) {
+                opened = true
+            }
+
+            override fun onMessage(from: String, message: String) {
+                lock.read(message)?.let(checks::add)
+            }
+        })
+        until("connected") { opened }
+        // Without a question, as Kultr up to 2.5 asks: a hint, and no request.
+        val pub = ConnectCrypto.publicText(ConnectCrypto.newKeys())
+        line.send(lock.seal(ConnectMessage("ask", s = "x", n = 1, id = "evil", name = "Old", os = "web", pub = pub)))
+        until("the hint") { phone.told.any { "too old" in it } }
+        // Every question is a try at the number: they run out, and there is one request for a connection at most.
+        repeat(60) { at ->
+            val r = ConnectCrypto.randomBytes(16)
+            val q = ConnectCrypto.commitment(pub, r)
+            val ask = ConnectMessage("ask", s = "s$at", n = 1, id = "evil$at", name = "Phone", os = "web", q = q)
+            line.send(lock.seal(ask))
+            line.send(lock.seal(ask.copy(n = 2, pub = pub, r = ConnectCrypto.base64url(r), t = Doorkeeper.stepAt(System.currentTimeMillis()))))
+        }
+        until("answers") { checks.size >= Doorkeeper.QUESTIONS - 1 }
+        delay(300)
+        assertTrue(checks.all { it.k == "check" } && checks.size <= Doorkeeper.QUESTIONS)
+        assertEquals(1, phone.state.requests.size)
+        // A key that doesn't belong to the question isn't shown.
+        val shown = phone.state.requests.single()
+        val other = ConnectMessage(
+            "ask", s = "z", n = 1, id = "evil", name = "Phone", os = "web", q = shown.q, pub = ConnectCrypto.publicText(ConnectCrypto.newKeys()),
+            r = ConnectCrypto.base64url(ConnectCrypto.randomBytes(16)), t = Doorkeeper.stepAt(System.currentTimeMillis()),
+        )
+        line.send(lock.seal(other))
+        delay(300)
+        assertEquals(listOf(shown), phone.state.requests)
+        line.close()
+        until("gone with its connection") { phone.state.requests.isEmpty() }
     }
 
     @Test
@@ -396,7 +503,8 @@ class DeviceCenterTest {
         delay(1_500)
         laptop.center.enterCode(code)
         until("asked") { phone.state.requests.isNotEmpty() }
-        phone.center.answer(laptop.center.id, allow = true)
+        phone.center.answer(phone.state.requests.single().q, allow = true)
+        // The code was typed in here a moment ago: no need to ask back.
         meet(phone, laptop)
         assertEquals(null, phone.state.code)
 
@@ -424,7 +532,7 @@ class DeviceCenterTest {
         phone.center.setEnabled(true)
         until("asked") { phone.state.requests.isNotEmpty() }
         val laptop = phone.state.requests.single().id
-        phone.center.answer(laptop, allow = true)
+        phone.center.answer(phone.state.requests.single().q, allow = true)
         until("turned down") { phone.player.volume == 40 }
         until("and up again") { phone.player.volume == 100 }
         delay(300)

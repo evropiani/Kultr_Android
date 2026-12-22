@@ -164,6 +164,15 @@ data class ConnectMessage(
     val missing: Int? = null,
     val why: String? = null,
     val box: String? = null,
+
+    // ask, check, allow, deny
+    /** Which question to be let in it is about. Absent from Kultr up to 2.5, which can't be let in any more. */
+    val q: String? = null,
+    /** The 16 random bytes [q] was made from, shown together with [pub] once a linked device has answered. */
+    val r: String? = null,
+    /** When the answer was given, and the answer: 32 bytes only the group's devices can work out. */
+    val t: Long? = null,
+    val a: String? = null,
 ) {
     fun toJson(): String = json.encodeToString(serializer(), this)
 
@@ -173,13 +182,20 @@ data class ConnectMessage(
             if (s.isEmpty()) return false
             val songsFit = songs != null && songs.size <= ConnectProtocol.WINDOW
             return when (k) {
-                "hello", "ask" -> id != null && name != null && os != null && pub != null
+                "hello" -> id != null && name != null && os != null && pub != null
+                "ask" -> id != null && name != null && os != null && when {
+                    q == null -> pub != null
+                    else -> isKey(q, 43) && (pub == null || (isKey(r, 22) && t != null))
+                }
+                "check" -> to != null && isKey(q, 43) && isKey(a, 43) && t != null
                 "state" -> p != null && repeat != null && src != null && i != null && total != null && pos != null && dur != null
                 "queue" -> from != null && total != null && i != null && songsFit
                 "watch" -> on != null
                 "done" -> to != null && c != null && ok != null
-                "moved", "allow" -> to != null && pub != null && box != null
-                "removed", "deny" -> to != null
+                "moved" -> to != null && pub != null && box != null
+                "allow" -> to != null && q != null && pub != null && box != null
+                "removed" -> to != null
+                "deny" -> to != null && q != null
                 "cmd" -> to != null && c != null && when (order) {
                     null -> false
                     "seek" -> pos != null
@@ -194,6 +210,8 @@ data class ConnectMessage(
                 else -> false
             }
         }
+
+    private fun isKey(text: String?, letters: Int) = text != null && text.length == letters && text.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
 
     companion object {
         // Nulls stay out; what a newer Kultr adds is skipped.
