@@ -141,8 +141,11 @@ takes them again when started by hand.
 Download `Kultr-<version>.apk` from the
 [latest release](https://github.com/evropiani/Kultr_Android/releases/latest)
 and open it on a phone running Android 8.0 (API 26) or later. Releases are
-signed with the Kultr release key, so each one installs over the last; its
-certificate's SHA-256 fingerprint is
+signed with the Kultr release key, so each one installs over the last. The
+SHA-256 fingerprint of its certificate is, on Android 9 and later from Kultr
+2.6.0 on,
+`B1:F3:2B:BB:4D:15:10:E0:52:3D:C2:27:AB:B5:66:66:30:AD:28:B2:30:24:5F:76:02:5F:F5:40:C9:F9:35:EE`,
+and before that and on Android 8
 `3C:26:16:4A:FD:6F:C1:30:F5:7D:A5:2B:4F:04:AB:2B:E8:3C:89:25:50:89:6F:C9:43:57:D2:E0:B8:51:6F:E0`.
 
 From 1.5.0 on, Kultr tells you itself when a new version is out and installs
@@ -173,17 +176,30 @@ from the Actions tab on `main` with the tag `v1.0.1`, which creates it.
 
 The release workflow builds and signs the APK and publishes it as a GitHub
 release. To try that without publishing anything, start it with **check_only**
-and the tag of an existing release.
+and the tag of the version in `app/build.gradle.kts`, or of a release from
+2.6.0 on.
 
 ### Signing
 
-The signing key is kept only in two repository secrets:
-`KULTR_KEYSTORE_BASE64`, the PKCS#12 keystore encrypted with OpenSSL and then
-base64-encoded, and `KULTR_SIGNING_PASSPHRASE`, which unlocks both. The
-workflow stops if either is missing, or if the APK isn't signed with the
-release key above; no signing key is ever committed to this repository. GitHub
-never shows a secret again, so keep a copy of both somewhere safe: without
-them, no update can be signed to install over existing copies.
+The release key changed with 2.6.0. Nobody has to reinstall: an APK is signed
+with both keys, and the old one vouches for the new one. Android 9 and later
+take the update and accept only the new key from then on. Android 8 can't change
+keys and stays with the old one. `.github/scripts/sign-release.sh` does that
+and checks what each Android version will see; every push to `main` tries it with
+throwaway keys.
+
+The keys are kept only in repository secrets, and no signing key is ever
+committed to this repository:
+
+- `KULTR_SIGNING_KEY`: the release key, as its password, a dot, and the PKCS#12
+  file in base64, all on one line.
+- `KULTR_KEYSTORE_BASE64` and `KULTR_SIGNING_PASSPHRASE`: the key up to 2.5.1,
+  encrypted with OpenSSL and then base64-encoded, and what unlocks it. Needed as
+  long as Kultr runs on Android 8 or anyone may still update from 2.5.1.
+
+The workflow stops if one is missing or an APK would end up signed with
+anything else. GitHub never shows a secret again, so keep a copy somewhere safe:
+without the keys, no update can be signed to install over existing copies.
 
 ## How it is put together
 
