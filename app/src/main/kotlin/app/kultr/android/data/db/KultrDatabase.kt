@@ -20,7 +20,7 @@ import app.kultr.core.api.md5Hex
         DownloadEntity::class,
         MetaEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class KultrDatabase : RoomDatabase() {
@@ -45,10 +45,26 @@ abstract class KultrDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 3: albums know how many of their songs were read, to notice the ones
+         * that never arrived, and downloads know what their songs were called.
+         */
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE albums ADD COLUMN songsRead INTEGER")
+                for (column in listOf("title TEXT", "artist TEXT", "album TEXT", "duration INTEGER")) {
+                    db.execSQL("ALTER TABLE downloads ADD COLUMN $column")
+                }
+                for (column in listOf("title", "artist", "album", "duration")) {
+                    db.execSQL("UPDATE downloads SET $column = (SELECT $column FROM songs WHERE songs.id = downloads.songId)")
+                }
+            }
+        }
+
         fun open(context: Context, profileId: String): KultrDatabase =
             Room.databaseBuilder(context.applicationContext, KultrDatabase::class.java, fileName(profileId))
                 // History, analysis and downloads are kept across versions...
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 // ...and for anything unforeseen, the mirror can be rebuilt from the server.
                 .fallbackToDestructiveMigration(true)
                 .build()

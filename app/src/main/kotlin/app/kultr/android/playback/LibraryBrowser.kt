@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import app.kultr.android.AppGraph
-import app.kultr.android.data.LocalLibrary
 import app.kultr.core.api.Song
 import app.kultr.core.util.t
 import kotlinx.coroutines.flow.first
@@ -56,7 +55,7 @@ class LibraryBrowser(private val graph: AppGraph) {
                 ALBUM + album.id,
                 album.name,
                 MediaMetadata.MEDIA_TYPE_ALBUM,
-                LocalLibrary.artwork(album.coverArt ?: album.id, 300, client())?.let(Uri::parse),
+                MediaItems.artworkUri(album.coverArt ?: album.id),
                 playable = true,
             )
         }
@@ -65,7 +64,7 @@ class LibraryBrowser(private val graph: AppGraph) {
                 PLAYLIST + playlist.id,
                 playlist.name,
                 MediaMetadata.MEDIA_TYPE_PLAYLIST,
-                LocalLibrary.artwork(playlist.coverArt, 300, client())?.let(Uri::parse),
+                MediaItems.artworkUri(playlist.coverArt),
                 playable = true,
             )
         }
@@ -75,7 +74,7 @@ class LibraryBrowser(private val graph: AppGraph) {
         else -> emptyList()
     }
 
-    private fun track(song: Song): MediaItem = MediaItems.from(song, client())
+    private fun track(song: Song): MediaItem = MediaItems.from(song)
 
     /** Tracks behind a playable container, or null if [id] is not one. */
     suspend fun songsFor(id: String): List<Song> = when {

@@ -6,6 +6,7 @@ import app.kultr.android.data.db.Counts
 import app.kultr.android.data.db.HistoryEntity
 import app.kultr.android.data.db.KultrDatabase
 import app.kultr.android.data.db.PlaylistEntity
+import app.kultr.android.data.db.RoomLibraryStore
 import app.kultr.android.data.db.SQL_CHUNK
 import app.kultr.android.data.db.decodeIds
 import app.kultr.android.data.db.decodeSyncState
@@ -25,7 +26,10 @@ import app.kultr.core.api.Playlist
 import app.kultr.core.api.RadioStation
 import app.kultr.core.api.Song
 import app.kultr.core.api.SubsonicClient
+import app.kultr.core.api.SubsonicException
 import app.kultr.core.api.describeError
+import app.kultr.core.api.playlistIndex
+import app.kultr.core.api.removeFromPlaylist
 import app.kultr.core.sync.SyncState
 import app.kultr.core.util.LyricsDoc
 import app.kultr.core.util.LyricsParser
@@ -59,6 +63,9 @@ class NotConnectedException : Exception(t("You are not connected to a server."))
 
 /** Playlists made in the phone's own library. */
 private const val LOCAL_PLAYLIST_PREFIX = "local-playlist:"
+
+/** Subsonic's "the requested data was not found". */
+private const val NOT_FOUND = 70
 
 /**
  * Everything the screens read from the local mirror, and every change the
@@ -449,7 +456,13 @@ class LibraryRepository(private val graph: AppGraph) {
             }
             val c = client()
             val chunks = ids.chunked(200)
-            val exists = id != null && runCatching { c.getPlaylist(id) }.getOrNull() != null
+            // Only a server that says it is gone makes a new one: with a bad connection there would soon be two.
+            val exists = id != null && try {
+                c.getPlaylist(id) != null
+            } catch (err: SubsonicException) {
+                if (err.code != NOT_FOUND) throw err
+                false
+            }
             if (id != null && exists) {
                 c.replacePlaylist(id, chunks.firstOrNull().orEmpty())
                 if (db()?.library()?.playlistNow(id)?.name != name) c.updatePlaylist(id, name = name)
@@ -472,13 +485,17 @@ class LibraryRepository(private val graph: AppGraph) {
         refreshPlaylistNow(playlistId)
     }
 
-    suspend fun removeFromPlaylist(playlistId: String, indices: List<Int>): String? = guard {
+    /** Take the entry at [index] of the playlist as it is [shown] out of it. */
+    suspend fun removeFromPlaylist(playlistId: String, shown: List<Song>, index: Int): String? = guard {
+        val entries = shown.map { it.id }
         if (local) {
-            val gone = indices.toSet()
-            editLocalPlaylist(playlistId) { ids -> ids.filterIndexed { index, _ -> index !in gone } }
+            editLocalPlaylist(playlistId) { ids ->
+                val gone = playlistIndex(entries, index, ids)
+                ids.filterIndexed { at, _ -> at != gone }
+            }
             return@guard
         }
-        client().updatePlaylist(playlistId, songIndexToRemove = indices.sortedDescending())
+        client().removeFromPlaylist(playlistId, entries, index)
         refreshPlaylistNow(playlistId)
     }
 
@@ -533,10 +550,18 @@ class LibraryRepository(private val graph: AppGraph) {
         val db = db() ?: return
         val c = client()
         val playlists = c.getPlaylists().map { summary ->
-            runCatching { c.getPlaylist(summary.id) }.getOrNull() ?: summary
+            val read = try {
+                c.getPlaylist(summary.id)
+            } catch (err: CancellationException) {
+                throw err
+            } catch (_: Exception) {
+                null
+            }
+            // One that can't be read right now keeps the songs stored for it.
+            read?.copy(entry = read.entry.orEmpty()) ?: summary.copy(entry = null)
         }
         playlists.forEach { p -> p.entry?.let { entries -> db.library().upsertSongs(entries.map { it.toEntity() }) } }
-        db.library().replacePlaylists(playlists.mapIndexed { index, playlist -> playlist.toEntity(index) })
+        RoomLibraryStore(db).replacePlaylists(playlists)
     }
 
     private suspend fun refreshPlaylistNow(playlistId: String) {

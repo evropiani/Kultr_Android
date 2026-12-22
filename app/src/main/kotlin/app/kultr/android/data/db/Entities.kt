@@ -83,6 +83,8 @@ data class AlbumEntity(
     val isCompilation: Boolean?,
     /** When any of its tracks was last played, as the server says (added in version 2). */
     val played: String? = null,
+    /** How many songs its track list had when it was last read, AlbumStamp.UNREAD while it has to be (added in version 3). */
+    val songsRead: Int? = null,
 )
 
 @Entity(tableName = "artists", indices = [Index("sortName"), Index("starred")])
@@ -176,6 +178,11 @@ data class DownloadEntity(
     val requestedAt: Long,
     val savedAt: Long?,
     val error: String?,
+    // What the song was called, for when the library no longer has it (added in version 3).
+    val title: String? = null,
+    val artist: String? = null,
+    val album: String? = null,
+    val duration: Int? = null,
 )
 
 @Entity(tableName = "meta")

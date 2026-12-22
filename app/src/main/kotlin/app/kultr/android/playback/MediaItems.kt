@@ -4,9 +4,8 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import app.kultr.android.data.LocalLibrary
+import app.kultr.android.KultrApp
 import app.kultr.core.api.Song
-import app.kultr.core.api.SubsonicClient
 import kotlinx.serialization.json.Json
 
 /**
@@ -19,11 +18,11 @@ object MediaItems {
     private const val EXTRA_KAROUSEL = "kultr.karousel"
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    fun artworkUri(song: Song, client: SubsonicClient?, size: Int = 512): Uri? =
-        LocalLibrary.artwork(song.artworkId, size, client)?.let(Uri::parse)
+    /** An address other apps can read: see [Covers]. */
+    fun artworkUri(coverId: String?): Uri? = Covers.uri(KultrApp.graph.app, coverId)
 
     /** [karousel]: added by Karousel to keep the music going, not by the user. */
-    fun from(song: Song, client: SubsonicClient?, karousel: Boolean = false): MediaItem {
+    fun from(song: Song, karousel: Boolean = false): MediaItem {
         val extras = Bundle().apply {
             putString(EXTRA_SONG, json.encodeToString(Song.serializer(), song))
             if (karousel) putBoolean(EXTRA_KAROUSEL, true)
@@ -37,7 +36,7 @@ object MediaItems {
             .setDiscNumber(song.discNumber)
             .setReleaseYear(song.year)
             .setGenre(song.genre)
-            .setArtworkUri(if (song.isRadio) null else artworkUri(song, client))
+            .setArtworkUri(if (song.isRadio) null else artworkUri(song.artworkId))
             .setIsPlayable(true)
             .setIsBrowsable(false)
             .setMediaType(if (song.isRadio) MediaMetadata.MEDIA_TYPE_RADIO_STATION else MediaMetadata.MEDIA_TYPE_MUSIC)

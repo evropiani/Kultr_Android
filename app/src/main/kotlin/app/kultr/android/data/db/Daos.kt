@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
 import androidx.room.Upsert
+import app.kultr.core.sync.AlbumStamp
 import kotlinx.coroutines.flow.Flow
 
 /** SQLite on older Android allows 999 bound variables; stay well under it. */
@@ -43,10 +44,12 @@ abstract class LibraryDao {
     @Query("DELETE FROM genres")
     abstract suspend fun clearGenres()
 
+    /** The playlists in [unread] came without their songs, and keep the ones stored for them. */
     @Transaction
-    open suspend fun replacePlaylists(playlists: List<PlaylistEntity>) {
+    open suspend fun replacePlaylists(playlists: List<PlaylistEntity>, unread: Set<String>) {
+        val stored = if (unread.isEmpty()) emptyMap() else allPlaylists().associate { it.id to it.entryIds }
         clearPlaylists()
-        upsertPlaylists(playlists)
+        upsertPlaylists(playlists.map { if (it.id in unread) it.copy(entryIds = stored[it.id] ?: it.entryIds) else it })
     }
 
     @Transaction
@@ -59,7 +62,23 @@ abstract class LibraryDao {
     abstract suspend fun songIdsOfAlbum(albumId: String): List<String>
 
     @Query("DELETE FROM songs WHERE id IN (:ids)")
-    abstract suspend fun deleteSongs(ids: List<String>)
+    abstract suspend fun dropSongs(ids: List<String>)
+
+    /** A download whose song goes keeps the name it had. */
+    @Query(
+        "UPDATE downloads SET title = (SELECT title FROM songs WHERE songs.id = songId), " +
+            "artist = (SELECT artist FROM songs WHERE songs.id = songId), " +
+            "album = (SELECT album FROM songs WHERE songs.id = songId), " +
+            "duration = (SELECT duration FROM songs WHERE songs.id = songId) " +
+            "WHERE songId IN (SELECT id FROM songs WHERE id IN (:ids))",
+    )
+    abstract suspend fun nameDownloads(ids: List<String>)
+
+    @Transaction
+    open suspend fun deleteSongs(ids: List<String>) {
+        nameDownloads(ids)
+        dropSongs(ids)
+    }
 
     @Query("DELETE FROM albums WHERE id IN (:ids)")
     abstract suspend fun deleteAlbums(ids: List<String>)
@@ -76,8 +95,25 @@ abstract class LibraryDao {
     @Query("SELECT id, albumId FROM songs")
     abstract suspend fun songAlbumPairs(): List<SongAlbum>
 
-    @Query("SELECT id, songCount, changed, duration, playCount, played FROM albums")
+    @Query(
+        "SELECT id, songCount, changed, duration, playCount, played, songsRead, " +
+            "(SELECT COUNT(*) FROM songs WHERE songs.albumId = albums.id) AS songsStored FROM albums",
+    )
     abstract suspend fun albumStamps(): List<AlbumStampRow>
+
+    @Query("SELECT id, songsRead FROM albums WHERE id IN (:ids)")
+    abstract suspend fun songsRead(ids: List<String>): List<SongsRead>
+
+    @Query("UPDATE albums SET songsRead = :count WHERE id = :id")
+    abstract suspend fun setSongsRead(id: String, count: Int)
+
+    @Transaction
+    open suspend fun putAlbums(albums: List<AlbumEntity>, unread: Set<String>) {
+        albums.chunked(SQL_CHUNK).forEach { chunk ->
+            val read = songsRead(chunk.map { it.id }).associate { it.id to it.songsRead }
+            upsertAlbums(chunk.map { it.copy(songsRead = if (it.id in unread) AlbumStamp.UNREAD else read[it.id]) })
+        }
+    }
 
     @Transaction
     open suspend fun replaceAlbumSongs(songsByAlbum: Map<String, List<SongEntity>>) {
@@ -88,6 +124,7 @@ abstract class LibraryDao {
         }
         val all = songsByAlbum.values.flatten()
         all.chunked(SQL_CHUNK).forEach { upsertSongs(it) }
+        for ((albumId, songs) in songsByAlbum) setSongsRead(albumId, songs.count { it.albumId == albumId })
     }
 
     @Query("UPDATE songs SET starred = :starred WHERE id = :id")
@@ -105,6 +142,15 @@ abstract class LibraryDao {
     @Query("UPDATE songs SET playCount = COALESCE(playCount, 0) + 1, played = :played WHERE id = :id")
     abstract suspend fun bumpPlayCount(id: String, played: String)
 
+    @Query(
+        "UPDATE downloads SET title = (SELECT title FROM songs WHERE songs.id = songId), " +
+            "artist = (SELECT artist FROM songs WHERE songs.id = songId), " +
+            "album = (SELECT album FROM songs WHERE songs.id = songId), " +
+            "duration = (SELECT duration FROM songs WHERE songs.id = songId) " +
+            "WHERE songId IN (SELECT id FROM songs)",
+    )
+    abstract suspend fun nameEveryDownload()
+
     @Query("DELETE FROM songs")
     abstract suspend fun clearSongs()
 
@@ -116,6 +162,7 @@ abstract class LibraryDao {
 
     @Transaction
     open suspend fun clearLibrary() {
+        nameEveryDownload()
         clearSongs()
         clearAlbums()
         clearArtists()
@@ -319,7 +366,11 @@ data class AlbumStampRow(
     val duration: Int?,
     val playCount: Long?,
     val played: String?,
+    val songsRead: Int?,
+    val songsStored: Int,
 )
+
+data class SongsRead(val id: String, val songsRead: Int?)
 
 @Dao
 interface AnalysisDao {
@@ -433,6 +484,16 @@ interface DownloadDao {
 
     @Query("SELECT COUNT(*) AS count, COALESCE(SUM(size), 0) AS bytes FROM downloads WHERE state = 'done'")
     fun usageFlow(): Flow<DownloadUsage>
+
+    /** Downloads whose song the library no longer has. */
+    @Query(
+        "SELECT * FROM downloads WHERE state = 'done' AND songId NOT IN (SELECT id FROM songs) " +
+            "ORDER BY artist COLLATE NOCASE, album COLLATE NOCASE, title COLLATE NOCASE",
+    )
+    fun straysFlow(): Flow<List<DownloadEntity>>
+
+    @Query("UPDATE downloads SET title = :title, artist = :artist, album = :album, duration = :duration WHERE songId = :songId")
+    suspend fun setNames(songId: String, title: String?, artist: String?, album: String?, duration: Int?)
 
     @Query("DELETE FROM downloads WHERE songId IN (:ids)")
     suspend fun delete(ids: List<String>)

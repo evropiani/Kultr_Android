@@ -122,7 +122,7 @@ class ByteSink(capacity: Int = 1024) {
 }
 
 /** What went wrong while changing a file, in words for the person editing it. */
-class EditError(message: String) : Exception(message) {
+open class EditError(message: String) : Exception(message) {
     companion object {
         val unsupported: EditError get() = EditError(t("Kultr can't edit this kind of file. MP3, FLAC, M4A, WAV and AIFF files work."))
         val damaged: EditError get() = EditError(t("The file doesn't look like what its name says, so Kultr left it alone."))

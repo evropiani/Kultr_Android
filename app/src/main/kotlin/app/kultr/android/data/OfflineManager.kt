@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaMetadataRetriever
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
@@ -25,11 +26,16 @@ import app.kultr.android.data.db.DownloadState
 import app.kultr.android.data.db.DownloadUsage
 import app.kultr.android.data.db.KultrDatabase
 import app.kultr.android.data.db.SQL_CHUNK
+import app.kultr.android.data.db.decodeSyncState
+import app.kultr.android.data.db.syncStateFlow
+import app.kultr.android.data.db.toEntity
 import app.kultr.android.data.db.toSong
 import app.kultr.core.api.Song
 import app.kultr.core.api.SubsonicClient
 import app.kultr.core.api.describeError
 import app.kultr.core.api.md5Hex
+import app.kultr.core.sync.findAgain
+import app.kultr.core.sync.newerCopies
 import app.kultr.core.util.t
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +84,15 @@ data class ActiveDownload(
     val fraction: Float get() = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
 
+/** A download whose song the library no longer has. */
+data class StrayDownload(
+    /** What Kultr still knows of it, as a song that can be played. */
+    val song: Song,
+    val size: Long,
+    /** The same song in the library, under a new id. */
+    val newer: Song?,
+)
+
 /** What the download queue is doing, for the indicator and the Downloads page. */
 sealed interface DownloadStatus {
     data object Idle : DownloadStatus
@@ -111,6 +126,80 @@ class OfflineManager(private val graph: AppGraph) {
 
     val usage: Flow<DownloadUsage> = graph.database.flatMapLatest { db ->
         db?.downloads()?.usageFlow() ?: flowOf(DownloadUsage(0, 0))
+    }
+
+    /**
+     * The downloads that are no longer on the server. They count in [usage],
+     * but have no song in the library to show them under. Nothing while the
+     * library hasn't been read once: every download would look gone.
+     */
+    val strays: Flow<List<StrayDownload>> = graph.database.flatMapLatest { db ->
+        if (db == null) return@flatMapLatest flowOf(emptyList())
+        combine(
+            db.downloads().straysFlow(),
+            db.syncStateFlow().map { decodeSyncState(it).lastFullSync != null }.distinctUntilChanged(),
+        ) { rows, read -> if (read) rows else emptyList() }
+            .distinctUntilChanged()
+            .map { rows -> if (rows.isEmpty()) emptyList() else withContext(Dispatchers.IO) { straysOf(db, rows) } }
+    }
+
+    private suspend fun straysOf(db: KultrDatabase, rows: List<DownloadEntity>): List<StrayDownload> {
+        val songs = rows.map { row -> (if (row.title == null) named(db, row) else row).asSong() }
+        val newer = newerCopies(songs, db.library().allSongs().map { it.toSong() })
+        return rows.zip(songs) { row, song -> StrayDownload(song, row.size, newer[song.id]) }
+    }
+
+    private fun DownloadEntity.asSong() = Song(
+        id = songId,
+        title = title ?: t("Unknown song"),
+        artist = artist,
+        album = album,
+        duration = duration,
+        size = size,
+        suffix = path?.substringAfterLast('.', "")?.ifEmpty { null },
+        contentType = contentType,
+    )
+
+    /** A download from before Kultr kept the names: what its own tags say. */
+    private suspend fun named(db: KultrDatabase, row: DownloadEntity): DownloadEntity {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(row.path ?: return row)
+            fun tag(key: Int) = retriever.extractMetadata(key)?.trim()?.takeIf { it.isNotEmpty() }
+            val named = row.copy(
+                title = tag(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                artist = tag(MediaMetadataRetriever.METADATA_KEY_ARTIST) ?: tag(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST),
+                album = tag(MediaMetadataRetriever.METADATA_KEY_ALBUM),
+                duration = tag(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { ((it + 500) / 1000).toInt() },
+            )
+            if (named.title != null) db.downloads().setNames(row.songId, named.title, named.artist, named.album, named.duration)
+            return named
+        } catch (err: CancellationException) {
+            throw err
+        } catch (_: Exception) {
+            return row
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /** Asked about since the app was opened. */
+    private val asked = HashSet<String>()
+
+    /**
+     * Asks the server about [songIds], in case only the library is behind.
+     * The ones it does have go back into the library.
+     */
+    suspend fun askForStrays(songIds: List<String>) {
+        val db = graph.database.value ?: return
+        val client = graph.auth.client.value ?: return
+        val ids = songIds.filter { it !in asked }.take(100)
+        if (ids.isEmpty()) return
+        asked += ids
+        withContext(Dispatchers.IO) {
+            val found = client.findAgain(ids)
+            if (found.isNotEmpty()) db.library().upsertSongs(found.map { it.toEntity() })
+        }
     }
 
     val queuedCount: StateFlow<Int> = graph.database
@@ -446,6 +535,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         contentType = song.contentType,
                         savedAt = System.currentTimeMillis(),
                         error = null,
+                        title = song.title,
+                        artist = song.artist,
+                        album = song.album,
+                        duration = song.duration,
                     ),
                 ),
             )

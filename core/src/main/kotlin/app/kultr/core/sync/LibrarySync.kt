@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
+import java.io.IOException
 import java.text.NumberFormat
 import kotlin.math.max
 import kotlin.math.min
@@ -78,7 +79,17 @@ data class AlbumStamp(
     val duration: Int?,
     val playCount: Long? = null,
     val played: String? = null,
+    /**
+     * How many songs were stored when its track list was last read, [UNREAD]
+     * while it still has to be, null when Kultr didn't keep count yet.
+     */
+    val songsRead: Int? = null,
+    /** How many of its songs are stored. */
+    val songsStored: Int = 0,
 ) {
+    /** Its songs never (all) arrived the last time. */
+    fun isIncomplete(album: Album): Boolean = songsStored != (songsRead ?: album.songCount ?: songsStored)
+
     /** The album itself (its tracks, their tags) is different from [album]. */
     fun contentDiffers(album: Album): Boolean =
         songCount != album.songCount || changed != album.changed || duration != album.duration
@@ -89,6 +100,10 @@ data class AlbumStamp(
      */
     fun playsDiffer(album: Album): Boolean =
         (playCount ?: 0) != (album.playCount ?: 0) || (played ?: "") != (album.played ?: "")
+
+    companion object {
+        const val UNREAD = -1
+    }
 }
 
 /**
@@ -98,13 +113,18 @@ data class AlbumStamp(
 interface LibraryStore {
     suspend fun albumStamps(): Map<String, AlbumStamp>
     suspend fun putArtists(artists: List<Artist>)
-    suspend fun putAlbums(albums: List<Album>)
+
+    /** Albums in [unread] are marked as such until [replaceAlbumSongs] brings their songs. */
+    suspend fun putAlbums(albums: List<Album>, unread: Set<String> = emptySet())
 
     /**
      * Store the full track list of each album, removing tracks that belong to
-     * one of these albums but are no longer on it.
+     * one of these albums but are no longer on it, and keep count of them
+     * ([AlbumStamp.songsRead]).
      */
     suspend fun replaceAlbumSongs(songsByAlbum: Map<String, List<Song>>)
+
+    /** A playlist without `entry` (null) keeps the songs stored for it. */
     suspend fun replacePlaylists(playlists: List<Playlist>)
     suspend fun replaceGenres(genres: List<Genre>)
     suspend fun deleteAlbumsNotIn(keep: Set<String>): Int
@@ -176,19 +196,21 @@ class LibrarySync(
                 if (offset > 400_000) break
             }
             val previous = store.albumStamps()
-            store.putAlbums(albums)
-            base += W_ALBUMS
-
-            // -------------------------------------------------------- songs --
             val stale = albums.filter { album ->
                 if (mode == SyncMode.FULL) return@filter true
                 val before = previous[album.id] ?: return@filter true
-                before.contentDiffers(album) || before.playsDiffer(album)
+                before.contentDiffers(album) || before.playsDiffer(album) || before.isIncomplete(album)
             }
+            // Marked as unread until its songs are in, so that an album whose
+            // songs don't arrive this time is read again by the next sync.
+            store.putAlbums(albums, unread = stale.mapTo(HashSet()) { it.id })
+            base += W_ALBUMS
+
+            // -------------------------------------------------------- songs --
             val albumsAdded = albums.count { it.id !in previous }
             // Played-only changes are not news about the library itself.
             val albumsPlayed = if (mode == SyncMode.FULL) 0 else stale.count { album ->
-                previous[album.id]?.let { !it.contentDiffers(album) } == true
+                previous[album.id]?.let { !it.contentDiffers(album) && !it.isIncomplete(album) } == true
             }
             val albumsUpdated = max(0, stale.size - albumsAdded - albumsPlayed)
 
@@ -222,8 +244,8 @@ class LibrarySync(
                             if (i >= stale.size) break
                             val album = stale[i]
                             try {
-                                val detail = client.getAlbum(album.id)
-                                val songs = detail?.song.orEmpty()
+                                val detail = client.getAlbum(album.id) ?: throw IOException(t("The server sent no answer for it."))
+                                val songs = detail.song.orEmpty()
                                 val needsFlush = lock.withLock {
                                     buffer[album.id] = songs
                                     buffered += songs.size
@@ -256,13 +278,14 @@ class LibrarySync(
 
             // ---------------------------------------------------- playlists --
             emit(SyncPhase.PLAYLISTS, t("Reading playlists…"), 0, 1, W_PLAYLISTS)
-            var playlists = client.getPlaylists()
+            // One that can't be read right now comes without songs, and keeps those stored for it.
+            var playlists = client.getPlaylists().map { it.copy(entry = null) }
             if (includePlaylistContents && playlists.isNotEmpty()) {
                 val detailed = playlists.toMutableList()
                 playlists.forEachIndexed { i, playlist ->
                     kotlinx.coroutines.currentCoroutineContext().ensureActive()
                     try {
-                        client.getPlaylist(playlist.id)?.let { detailed[i] = it }
+                        client.getPlaylist(playlist.id)?.let { detailed[i] = it.copy(entry = it.entry.orEmpty()) }
                     } catch (err: CancellationException) {
                         throw err
                     } catch (err: Exception) {
@@ -300,7 +323,8 @@ class LibrarySync(
                     newestAlbumCreated = newest,
                 ),
             )
-            onProgress(SyncProgress(SyncPhase.DONE, t("Library up to date"), 1, 1, 1.0))
+            val done = if (errors.isEmpty()) t("Library up to date") else t("Not everything could be read. The next sync tries the rest again.")
+            onProgress(SyncProgress(SyncPhase.DONE, done, 1, 1, 1.0))
             return SyncSummary(
                 mode = mode,
                 startedAt = startedAt,
@@ -310,7 +334,7 @@ class LibrarySync(
                 albumsUpdated = albumsUpdated,
                 albumsRemoved = albumsRemoved,
                 songsRemoved = songsRemoved,
-                upToDate = mode == SyncMode.CHECK && albumsAdded == 0 && albumsUpdated == 0 && albumsRemoved == 0,
+                upToDate = mode == SyncMode.CHECK && albumsAdded == 0 && albumsUpdated == 0 && albumsRemoved == 0 && errors.isEmpty(),
                 errors = errors,
                 albumsPlayed = albumsPlayed,
             )
@@ -337,6 +361,9 @@ class LibrarySync(
         }
         if (newest != null && state.newestAlbumCreated == null) {
             return QuickCheck(true, t("The library on this phone has never been synced."))
+        }
+        if (store.albumStamps().values.any { it.songsRead == AlbumStamp.UNREAD }) {
+            return QuickCheck(true, t("Not everything could be read. The next sync tries the rest again."))
         }
         try {
             val scan = client.getScanStatus()

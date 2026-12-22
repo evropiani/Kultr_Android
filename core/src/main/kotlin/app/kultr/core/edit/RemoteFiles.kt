@@ -12,8 +12,12 @@ import com.jcraft.jsch.SftpException
 import com.jcraft.jsch.SftpProgressMonitor
 import com.jcraft.jsch.UIKeyboardInteractive
 import com.jcraft.jsch.UserInfo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -91,20 +95,41 @@ private class PasswordAnswers(private val password: String) : UserInfo, UIKeyboa
 }
 
 class SftpFiles private constructor(
-    private val session: Session,
-    private val sftp: ChannelSftp,
+    private var line: Line,
     /** The server's key as it was presented, to remember after the first connection. */
     val hostKey: String?,
+    private val dial: suspend (trustedKey: String?) -> Line,
 ) : RemoteFiles {
+    private class Line(val session: Session, val sftp: ChannelSftp, val key: String?) {
+        fun close() {
+            runCatching { sftp.disconnect() }
+            runCatching { session.disconnect() }
+        }
+    }
+
     /** One request at a time: a JSch channel isn't meant to be used from two threads. */
     private val lock = Mutex()
 
-    private suspend fun <T> work(block: ChannelSftp.() -> T): T = lock.withLock { io { sftp.block() } }
+    private suspend fun <T> work(block: ChannelSftp.() -> T): T = lock.withLock { io { line.sftp.block() } }
+
+    /** Opens the connection again, to the same server with the same key. */
+    private suspend fun reconnect() = lock.withLock {
+        line.close()
+        line = dial(hostKey)
+    }
 
     companion object {
+        /** [path] as it is. JSch would read "*" and "?" in it as wildcards, and a song can have them in its name. */
+        private fun exact(path: String): String = path.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
+
         private fun changedKey() = EditError(t("The server's key has changed since Kultr last connected. If you didn't change the server, someone may be in between. Forget the key in Settings → Song editing to trust the new one."))
 
-        suspend fun connect(host: String, port: Int, username: String, password: String, trustedKey: String?): SftpFiles = io {
+        suspend fun connect(host: String, port: Int, username: String, password: String, trustedKey: String?): SftpFiles {
+            val line = dial(host, port, username, password, trustedKey)
+            return SftpFiles(line, line.key) { key -> dial(host, port, username, password, key) }
+        }
+
+        private suspend fun dial(host: String, port: Int, username: String, password: String, trustedKey: String?): Line = io {
             val check = TrustedKey(trustedKey)
             val jsch = JSch()
             jsch.hostKeyRepository = check
@@ -118,7 +143,7 @@ class SftpFiles private constructor(
                 session.connect(20_000)
                 val channel = session.openChannel("sftp") as ChannelSftp
                 channel.connect(20_000)
-                SftpFiles(session, channel, check.seen)
+                Line(session, channel, check.seen)
             } catch (error: Exception) {
                 runCatching { session.disconnect() }
                 if (error is JSchChangedHostKeyException || check.changed) throw changedKey()
@@ -134,12 +159,12 @@ class SftpFiles private constructor(
     }
 
     override suspend fun size(path: String): Long? = work {
-        val attributes = runCatching { stat(path) }.getOrNull() ?: return@work null
+        val attributes = runCatching { stat(exact(path)) }.getOrNull() ?: return@work null
         if (attributes.isDir) null else attributes.size
     }
 
     override suspend fun list(path: String): List<Pair<String, Boolean>> = work {
-        val entries = ls(path.ifEmpty { "." })
+        val entries = ls(exact(path).ifEmpty { "." })
         entries.mapNotNull { entry ->
             val item = entry as? ChannelSftp.LsEntry ?: return@mapNotNull null
             if (item.filename == "." || item.filename == "..") null else item.filename to item.attrs.isDir
@@ -147,7 +172,7 @@ class SftpFiles private constructor(
     }
 
     private suspend fun removeQuietly(path: String) {
-        runCatching { work { rm(path) } }
+        runCatching { work { rm(exact(path)) } }
     }
 
     override suspend fun replace(path: String, local: File, progress: (Double) -> Unit) {
@@ -158,7 +183,7 @@ class SftpFiles private constructor(
         try {
             work {
                 local.inputStream().buffered(256 * 1024).use { input ->
-                    put(input, upload, object : SftpProgressMonitor {
+                    put(input, exact(upload), object : SftpProgressMonitor {
                         private var sent = 0L
                         override fun init(op: Int, src: String?, dest: String?, max: Long) {}
                         override fun count(count: Long): Boolean {
@@ -178,30 +203,34 @@ class SftpFiles private constructor(
             if (error is EditError) throw error
             throw EditError(t("Uploading failed: %@. Nothing was changed.", describe(error)))
         }
-        // The new file gets the original's permissions, then the swap: the original steps aside,
-        // the new file takes its name, then the original goes.
-        runCatching { work { chmod(stat(path).permissions and 0xFFF, upload) } }
-        removeQuietly(old)
-        try {
-            work { rename(path, old) }
-        } catch (error: Exception) {
-            removeQuietly(upload)
-            throw EditError(t("The file on the server couldn't be replaced: %@. Is it writable for this user? Nothing was changed.", describe(error)))
+        // The new file gets the original's permissions, then the swap. From here on it isn't
+        // broken off halfway, not even when the editor is closed.
+        runCatching { work { chmod(stat(exact(path)).permissions and 0xFFF, exact(upload)) } }
+        val swap = FileSwap(swapping, target = path, upload = upload, old = old, bytes = total)
+        when (withContext(NonCancellable) { swap.run() }) {
+            Swap.DONE -> Unit
+            Swap.UNCHANGED -> throw EditError(
+                t("The file on the server couldn't be replaced: %@. Is it writable for this user? Nothing was changed.", swap.why?.let(::describe).orEmpty()),
+            )
+            Swap.UNSURE -> throw SwapUnsureError()
         }
-        try {
-            work { rename(upload, path) }
-        } catch (error: Exception) {
-            runCatching { work { rename(old, path) } }
-            removeQuietly(upload)
-            throw EditError(t("The file on the server couldn't be replaced: %@. Nothing was changed.", describe(error)))
-        }
-        removeQuietly(old)
     }
 
-    override fun close() {
-        runCatching { sftp.disconnect() }
-        runCatching { session.disconnect() }
+    private val swapping = object : SwapFiles {
+        override suspend fun size(path: String): Long? = work {
+            try {
+                stat(exact(path)).size
+            } catch (error: SftpException) {
+                if (error.id == ChannelSftp.SSH_FX_NO_SUCH_FILE) null else throw error
+            }
+        }
+
+        override suspend fun rename(from: String, to: String) = work { rename(exact(from), exact(to)) }
+        override suspend fun remove(path: String) = work { rm(exact(path)) }
+        override suspend fun reconnect() = this@SftpFiles.reconnect()
     }
+
+    override fun close() = line.close()
 }
 
 // ------------------------------------------------------------------- WebDAV --
@@ -272,12 +301,48 @@ class WebDAVFiles(address: String, username: String, password: String, http: OkH
         val body = ProgressBody(local, "application/octet-stream".toMediaType(), progress)
         val status = http.newCall(request("PUT", upload, body)).await().use { check(it.code) }
         if (status !in 200..299) throw EditError(t("Uploading failed (the server answered %@). Nothing was changed.", status))
+        withContext(NonCancellable) { swapIn(upload, path) }
+    }
+
+    /**
+     * WebDAV replaces in one step, but its answer can get lost, and some
+     * servers take the old file away first. So look before saying anything.
+     */
+    private suspend fun swapIn(upload: String, path: String) {
         val move = request("MOVE", upload, null, mapOf("Destination" to url(path).toString(), "Overwrite" to "T"))
-        val moved = http.newCall(move).await().use { check(it.code) }
-        if (moved !in 200..299) {
-            runCatching { http.newCall(request("DELETE", upload)).await().close() }
-            throw EditError(t("The file on the server couldn't be replaced (the server answered %@). Nothing was changed.", moved))
+        suspend fun moved(): String? {
+            val status = http.newCall(move).await().use { check(it.code) }
+            return if (status in 200..299) null else t("the server answered %@", status)
         }
+        val why = try {
+            moved() ?: return
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            SftpFiles.describe(error).trimEnd('.', '!')
+        }
+        for (attempt in 0 until 3) {
+            if (attempt > 0) delay(attempt * 1_500L)
+            val changed = try {
+                val there = size(path)
+                val waiting = size(upload)
+                when {
+                    there != null && waiting == null -> true
+                    there != null -> false
+                    // The old file is gone and the new one still waits: finish the job.
+                    waiting != null && moved() == null -> true
+                    else -> null
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            } ?: continue
+            if (changed) return
+            runCatching { http.newCall(request("DELETE", upload)).await().close() }
+            throw EditError(t("The file on the server couldn't be replaced: %@. Nothing was changed.", why))
+        }
+        throw SwapUnsureError()
     }
 
     override fun close() {}

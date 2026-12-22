@@ -13,6 +13,13 @@
          the person first, and only accepts an APK signed with the same key. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- Who else may look through the library (playback/Visitors.kt): Kultr has to see them to check them. -->
+    <queries>
+        <package android:name="com.google.android.projection.gearhead" />
+        <package android:name="com.google.android.googlequicksearchbox" />
+        <package android:name="com.google.android.wearable.app" />
+    </queries>
+
     <application
         android:name=".KultrApp"
         android:allowBackup="false"
@@ -152,6 +159,13 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <!-- Covers for the player banner, the car and the watch: only at addresses Kultr gave them. -->
+        <provider
+            android:name=".playback.CoverProvider"
+            android:authorities="${applicationId}.covers"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
 
         <!-- Hands a downloaded update to the system installer. -->
         <provider

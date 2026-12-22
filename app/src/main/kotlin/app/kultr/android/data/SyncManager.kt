@@ -108,7 +108,9 @@ class SyncManager(private val graph: AppGraph) {
                 }
             }
             _summary.value = summary
-            if (!quiet) {
+            if (!quiet && summary.errors.isNotEmpty() && !local) {
+                graph.messages.show(t("Not everything could be read. The next sync tries the rest again."), MessageKind.WARNING)
+            } else if (!quiet) {
                 graph.messages.success(
                     when {
                         summary.upToDate -> t("Everything is up to date.")

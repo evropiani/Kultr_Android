@@ -55,7 +55,8 @@ class ListeningSync(
                     while (true) {
                         val album = lock.withLock { queue.removeFirstOrNull() } ?: break
                         try {
-                            val songs: List<Song> = client.getAlbum(album.id)?.song.orEmpty()
+                            val detail = client.getAlbum(album.id) ?: continue
+                            val songs: List<Song> = detail.song.orEmpty()
                             store.replaceAlbumSongs(mapOf(album.id to songs))
                             store.putAlbums(listOf(album))
                             lock.withLock { refreshed += songs.size }

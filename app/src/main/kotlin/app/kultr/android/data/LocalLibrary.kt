@@ -26,6 +26,8 @@ import app.kultr.core.api.SubsonicClient
 import app.kultr.core.api.md5Hex
 import app.kultr.core.local.LocalCatalogBuilder
 import app.kultr.core.local.LocalTrack
+import app.kultr.core.local.keeping
+import app.kultr.core.local.mayBeHidden
 import app.kultr.core.sync.SyncMode
 import app.kultr.core.sync.SyncPhase
 import app.kultr.core.sync.SyncProgress
@@ -138,6 +140,9 @@ class LocalLibrary(private val graph: AppGraph) {
         private val resolver = context.contentResolver
         private val errors = mutableListOf<String>()
 
+        /** Folders that couldn't be read this time, by the tree they are in. */
+        private val unreadable = HashMap<Uri, MutableList<String>>()
+
         /** Cover image per folder, best name first (cover.jpg before folder.jpg and so on). */
         private val covers = HashMap<String, Pair<Int, String>>()
 
@@ -149,14 +154,16 @@ class LocalLibrary(private val graph: AppGraph) {
 
             // ---------------------------------------------------------- walk --
             val files = ArrayList<Found>()
-            var unreadable = 0
             for (folder in _folders.value) {
                 currentCoroutineContext().ensureActive()
                 val tree = folder.uri.toUri()
-                val ok = runCatching { walk(tree, DocumentsContract.getTreeDocumentId(tree), folder.name, files) }.isSuccess
-                if (!ok) {
-                    unreadable++
+                val root = DocumentsContract.getTreeDocumentId(tree)
+                walk(tree, root, folder.name, files)
+                val closed = unreadable[tree].orEmpty()
+                if (root in closed) {
                     errors += t("Kultr can no longer read “%@”. Add it again in Settings.", folder.name)
+                } else if (closed.isNotEmpty()) {
+                    errors += t("%@ folder(s) in “%@” couldn’t be read. Their songs stay as they were.", closed.size, folder.name)
                 }
                 onProgress(SyncProgress(SyncPhase.ARTISTS, t("Found %@ tracks…", files.size), 0, 1, 0.05))
             }
@@ -221,7 +228,11 @@ class LocalLibrary(private val graph: AppGraph) {
             // ----------------------------------------------------- catalogue --
             val folderCovers = covers.mapValues { it.value.second }
             val known = before.values.associateBy { it.id }
+            val present = files.mapTo(HashSet()) { it.track.uri }
+            // What can't be read right now (a card taken out) is not gone: its songs stay as they are.
+            val kept = before.values.filter { it.path != null && it.path !in present && isHidden(it.path) }.map { it.toSong() }
             val catalog = LocalCatalogBuilder.build(tracks.filterNotNull(), folderCovers) { id -> known[id]?.toSong() }
+                .keeping(kept, { previousAlbums[it]?.toAlbum() }, { previousArtists[it]?.toArtist() })
 
             // Albums without a cover image in their folder use the picture in their first track, if any.
             onProgress(SyncProgress(SyncPhase.ALBUMS, t("Finding covers…"), 0, 1, 0.88))
@@ -256,15 +267,10 @@ class LocalLibrary(private val graph: AppGraph) {
             store.putAlbums(albums)
             store.replaceAlbumSongs(songs.groupBy { it.albumId.orEmpty() })
             store.replaceGenres(catalog.genres)
-            var albumsRemoved = 0
-            var songsRemoved = 0
-            // A folder that could not be read (a card taken out) must not empty the library.
-            if (unreadable == 0) {
-                val albumIds = albums.map { it.id }.toHashSet()
-                albumsRemoved = store.deleteAlbumsNotIn(albumIds)
-                store.deleteArtistsNotIn(artists.map { it.id }.toHashSet())
-                songsRemoved = store.deleteSongsOutsideAlbums(albumIds)
-            }
+            val albumIds = albums.map { it.id }.toHashSet()
+            val albumsRemoved = store.deleteAlbumsNotIn(albumIds)
+            store.deleteArtistsNotIn(artists.map { it.id }.toHashSet())
+            val songsRemoved = store.deleteSongsOutsideAlbums(albumIds)
 
             val counts = store.counts()
             val state = store.syncState()
@@ -309,7 +315,26 @@ class LocalLibrary(private val graph: AppGraph) {
             return if (LocalCatalogBuilder.albumId(albumName, artist, track.folderKey) == albumId) track.copy(albumArtist = artist) else track
         }
 
+        /** Whether the song at [path] may be in a folder that couldn't be read. */
+        private fun isHidden(path: String): Boolean = runCatching {
+            val uri = path.toUri()
+            val root = DocumentsContract.getTreeDocumentId(uri)
+            unreadable.any { (tree, closed) ->
+                tree.authority == uri.authority && DocumentsContract.getTreeDocumentId(tree) == root &&
+                    mayBeHidden(DocumentsContract.getDocumentId(uri), closed, root)
+            }
+        }.getOrDefault(false)
+
+        /** Collects the music in a folder and the folders in it, and notes the ones that can't be read. */
         private fun walk(tree: Uri, documentId: String, folderName: String, out: MutableList<Found>) {
+            try {
+                look(tree, documentId, folderName, out)
+            } catch (_: Exception) {
+                unreadable.getOrPut(tree) { mutableListOf() } += documentId
+            }
+        }
+
+        private fun look(tree: Uri, documentId: String, folderName: String, out: MutableList<Found>) {
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, documentId)
             val projection = arrayOf(
                 Document.COLUMN_DOCUMENT_ID,
@@ -355,7 +380,7 @@ class LocalLibrary(private val graph: AppGraph) {
                     )
                 }
             }
-            for ((id, name) in subfolders) runCatching { walk(tree, id, name, out) }
+            for ((id, name) in subfolders) walk(tree, id, name, out)
         }
 
         private fun readTags(file: LocalTrack): LocalTrack {

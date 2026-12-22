@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kultr.android.data.ActiveDownload
 import app.kultr.android.data.DownloadStatus
+import app.kultr.android.data.StrayDownload
 import app.kultr.android.data.db.DownloadEntity
 import app.kultr.android.data.db.DownloadUsage
 import app.kultr.android.ui.DownloadsPage
@@ -381,6 +384,9 @@ fun OfflineContent() {
             }
             .sortedBy { it.name.lowercase() }
     }
+    val strays by graph.offline.strays.collectAsStateWithLifecycle(emptyList())
+    val strayIds = remember(strays) { strays.map { it.song.id } }
+    LaunchedEffect(strayIds) { graph.offline.askForStrays(strayIds) }
     val selection = rememberSelection()
     var confirmClear by remember { mutableStateOf(false) }
 
@@ -394,6 +400,13 @@ fun OfflineContent() {
                         style = MaterialTheme.typography.titleMedium,
                         color = Kultr.colors.ink,
                     )
+                    if (strays.isNotEmpty()) {
+                        Text(
+                            t("%@ no longer on your server", strays.size),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Kultr.colors.ink3,
+                        )
+                    }
                     DownloadIndicator(onOpen = { actions.navigate(Routes.downloads(DownloadsPage.NOW)) }, inline = true)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Pill(t("Play"), icon = Icons.Rounded.PlayArrow, accent = true, enabled = songs.isNotEmpty(), onClick = { actions.play(songs) })
@@ -402,8 +415,9 @@ fun OfflineContent() {
                     }
                 }
             }
+            if (strays.isNotEmpty()) strayDownloads(strays, playing = player.current?.id)
             if (songs.isEmpty()) {
-                item(key = "empty") {
+                if (strays.isEmpty()) item(key = "empty") {
                     EmptyState(
                         Icons.Rounded.CloudDone,
                         t("Nothing on this phone yet"),
@@ -440,6 +454,90 @@ fun OfflineContent() {
             confirm = t("Remove all"),
             onConfirm = { actions.launch { graph.messages.show(t("Removed %@ downloads.", graph.offline.removeAll())) } },
             onDismiss = { confirmClear = false },
+        )
+    }
+}
+
+/** The downloads whose song is no longer on the server: what they are, to play or delete. */
+private fun LazyListScope.strayDownloads(strays: List<StrayDownload>, playing: String?) {
+    item(key = "strays") {
+        val actions = LocalActions.current
+        var confirm by remember { mutableStateOf(false) }
+        SectionHeader(t("No longer on your server"), icon = Icons.Rounded.CloudOff) {
+            Pill(t("Delete all"), icon = Icons.Rounded.Delete, onClick = { confirm = true })
+        }
+        Text(
+            t("These downloads count above, but your server doesn't have them any more: the file was removed there, or the song got a new entry after its file or tags changed."),
+            color = Kultr.colors.ink3,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
+        )
+        if (confirm) {
+            ConfirmDialog(
+                title = t("Delete all"),
+                body = t("Delete these %@ download(s)? They are not on your server any more, so Kultr can't download them again.", strays.size),
+                confirm = t("Delete"),
+                onConfirm = { actions.launch { actions.graph.offline.remove(strays.map { it.song.id }) } },
+                onDismiss = { confirm = false },
+            )
+        }
+    }
+    itemsIndexed(strays, key = { _, entry -> "stray:${entry.song.id}" }) { index, entry ->
+        val actions = LocalActions.current
+        StrayRow(
+            entry,
+            playing = entry.song.id == playing,
+            onPlay = { actions.play(strays.map { it.song }, index) },
+            onDelete = { actions.launch { actions.graph.offline.remove(listOf(entry.song.id)) } },
+        )
+    }
+}
+
+@Composable
+private fun StrayRow(entry: StrayDownload, playing: Boolean, onPlay: () -> Unit, onDelete: () -> Unit) {
+    val colors = Kultr.colors
+    val song = entry.song
+    var confirm by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = t("Play"), onClick = onPlay)
+            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = if (playing) colors.accent else colors.ink3)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(song.title, color = if (playing) colors.accent else colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(
+                    song.artist,
+                    song.album,
+                    song.duration?.let { Format.time(it.toDouble()) },
+                    Format.bytes(entry.size),
+                ).joinToString(" · "),
+                color = colors.ink3,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (entry.newer != null) {
+                Text(
+                    t("An older copy: this song is on your server under a new entry."),
+                    color = colors.ink3,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        IconButton(onClick = { if (entry.newer != null) onDelete() else confirm = true }) {
+            Icon(Icons.Rounded.Delete, contentDescription = t("Delete the download of %@", song.title), tint = colors.ink3)
+        }
+    }
+    if (confirm) {
+        ConfirmDialog(
+            title = t("Delete the download"),
+            body = t("Delete “%@”? It is not on your server any more, so Kultr can't download it again.", song.title),
+            confirm = t("Delete"),
+            onConfirm = onDelete,
+            onDismiss = { confirm = false },
         )
     }
 }

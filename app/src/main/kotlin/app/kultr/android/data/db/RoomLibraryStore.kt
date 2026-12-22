@@ -33,22 +33,23 @@ class RoomLibraryStore(private val db: KultrDatabase) : LibraryStore {
     private val dao = db.library()
 
     override suspend fun albumStamps(): Map<String, AlbumStamp> =
-        dao.albumStamps().associate { it.id to AlbumStamp(it.songCount, it.changed, it.duration, it.playCount, it.played) }
+        dao.albumStamps().associate { it.id to AlbumStamp(it.songCount, it.changed, it.duration, it.playCount, it.played, it.songsRead, it.songsStored) }
 
     override suspend fun putArtists(artists: List<Artist>) {
         artists.chunked(SQL_CHUNK).forEach { chunk -> dao.upsertArtists(chunk.map { it.toEntity() }) }
     }
 
-    override suspend fun putAlbums(albums: List<Album>) {
-        albums.chunked(SQL_CHUNK).forEach { chunk -> dao.upsertAlbums(chunk.map { it.toEntity() }) }
-    }
+    override suspend fun putAlbums(albums: List<Album>, unread: Set<String>) = dao.putAlbums(albums.map { it.toEntity() }, unread)
 
     override suspend fun replaceAlbumSongs(songsByAlbum: Map<String, List<Song>>) {
         dao.replaceAlbumSongs(songsByAlbum.mapValues { (_, songs) -> songs.map { it.toEntity() } })
     }
 
     override suspend fun replacePlaylists(playlists: List<Playlist>) {
-        dao.replacePlaylists(playlists.mapIndexed { index, playlist -> playlist.toEntity(index) })
+        dao.replacePlaylists(
+            playlists.mapIndexed { index, playlist -> playlist.toEntity(index) },
+            unread = playlists.filter { it.entry == null }.mapTo(HashSet()) { it.id },
+        )
     }
 
     override suspend fun replaceGenres(genres: List<Genre>) {

@@ -28,7 +28,6 @@ import app.kultr.android.R
 import app.kultr.android.widget.NowPlayingWidget
 import app.kultr.android.widget.WidgetActionReceiver
 import app.kultr.core.api.Song
-import app.kultr.core.api.SubsonicClient
 import app.kultr.core.engine.EngineHost
 import app.kultr.core.engine.EngineStatus
 import app.kultr.core.engine.PlayMode
@@ -73,9 +72,9 @@ private data class SavedSession(
     val karousel: List<Int> = emptyList(),
 )
 
-private fun SavedSession.mediaItems(client: SubsonicClient?): List<MediaItem> {
+private fun SavedSession.mediaItems(): List<MediaItem> {
     val added = karousel.toHashSet()
-    return songs.mapIndexed { i, song -> MediaItems.from(song, client, i in added) }
+    return songs.mapIndexed { i, song -> MediaItems.from(song, i in added) }
 }
 
 /** The queue and position, kept across restarts when "Resume where you left off" is on. */
@@ -202,7 +201,7 @@ class PlaybackService : MediaLibraryService() {
         player = KultrPlayer(
             context = this,
             looper = Looper.getMainLooper(),
-            toMediaItem = { song, karousel -> MediaItems.from(song, graph.auth.client.value, karousel) },
+            toMediaItem = { song, karousel -> MediaItems.from(song, karousel) },
             onDuck = { level -> decks.forEach { it.setDuck(level) } },
             onQueueReplaced = { graph.hub.setStation(null) },
         )
@@ -354,8 +353,7 @@ class PlaybackService : MediaLibraryService() {
 
     private fun resumeFromSaved(target: Player) {
         val saved = savedForProfile() ?: return
-        val client = graph.auth.client.value
-        target.setMediaItems(saved.mediaItems(client), saved.index, saved.positionMs)
+        target.setMediaItems(saved.mediaItems(), saved.index, saved.positionMs)
         target.prepare()
         target.play()
     }
@@ -370,7 +368,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private fun buildCastPlayer(): CastPlayer? = runCatching {
         val remote = RemoteCastPlayer.Builder(this)
-            .setMediaItemConverter(KultrMediaItemConverter())
+            .setMediaItemConverter(KultrMediaItemConverter { graph.auth.client.value })
             .build()
         CastPlayer.Builder(this)
             .setLocalPlayer(player)
@@ -599,9 +597,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {
-        /** Every controller, the system's player banner among them, gets the mode and like buttons. */
+        /** Every controller that may come in, the system's player banner among them, gets the mode and like buttons. */
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
-            BannerButtons.connection(session, controller, bannerButtons())
+            BannerButtons.connection(session, controller, bannerButtons(), Visitors.isWelcome(this@PlaybackService, controller))
 
         override fun onCustomCommand(
             session: MediaSession,
@@ -704,12 +702,11 @@ class PlaybackService : MediaLibraryService() {
             isForPlayback: Boolean,
         ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = scope.future {
             val saved = savedForProfile() ?: throw UnsupportedOperationException(t("Nothing to resume."))
-            val client = graph.auth.client.value
             if (isForPlayback) {
-                MediaSession.MediaItemsWithStartPosition(saved.mediaItems(client), saved.index, saved.positionMs)
+                MediaSession.MediaItemsWithStartPosition(saved.mediaItems(), saved.index, saved.positionMs)
             } else {
                 val song = saved.songs.getOrElse(saved.index) { saved.songs.first() }
-                MediaSession.MediaItemsWithStartPosition(listOf(MediaItems.from(song, client)), 0, saved.positionMs)
+                MediaSession.MediaItemsWithStartPosition(listOf(MediaItems.from(song)), 0, saved.positionMs)
             }
         }
     }

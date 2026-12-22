@@ -189,10 +189,7 @@ class PlayerConnection(private val graph: AppGraph) {
     /** Current position; read it on a timer, it is not part of [state]. */
     fun positionMs(): Long = remote.value?.positionMs ?: own.positionMs
 
-    private fun items(songs: List<Song>): List<MediaItem> {
-        val client = graph.auth.client.value
-        return songs.map { MediaItems.from(it, client) }
-    }
+    private fun items(songs: List<Song>): List<MediaItem> = songs.map { MediaItems.from(it) }
 
     // ------------------------------------------------------------ commands --
 
@@ -452,8 +449,7 @@ class PlayerConnection(private val graph: AppGraph) {
                 if (!play) c.pause()
                 if (c.shuffleModeEnabled) c.shuffleModeEnabled = false
                 c.repeatMode = repeat.media3
-                val client = graph.auth.client.value
-                c.setMediaItems(queue.map { MediaItems.from(it.song, client, it.karousel) }, index.coerceIn(0, queue.size - 1), positionMs)
+                c.setMediaItems(queue.map { MediaItems.from(it.song, it.karousel) }, index.coerceIn(0, queue.size - 1), positionMs)
                 if (play) {
                     c.prepare()
                     c.play()

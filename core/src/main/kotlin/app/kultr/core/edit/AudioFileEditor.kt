@@ -14,9 +14,10 @@ enum class EditableFormat(val fileExtension: String) {
             var offset = 0
             while (true) offset += ID3Tag.parse(b, offset)?.length ?: break
             if (Bytes.matches(b, offset, "fLaC")) return FLAC
-            val ext = fileExtension.lowercase()
-            if (ext in setOf("mp3", "mp2", "mpga") || MP3Audio.frame(b, offset) != null) return MP3
-            return null
+            if (MP3Audio.frame(b, offset) != null) return MP3
+            // The name alone isn't enough: a server's error message can arrive under a song's name.
+            val named = fileExtension.lowercase() in setOf("mp3", "mp2", "mpga")
+            return if (named && MP3Audio.startsSoon(b, offset)) MP3 else null
         }
 
         /** File extensions worth offering the editor for. */

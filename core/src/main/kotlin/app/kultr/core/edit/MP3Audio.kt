@@ -60,6 +60,13 @@ object MP3Audio {
         return Frame(i, length, mpeg1, layer, b1 and 1 == 0, (b3 shr 6) == 3, sampleRate, samples)
     }
 
+    /** Whether MP3 sound begins a little after [offset]: some files have padding or junk before their first frame. */
+    fun startsSoon(b: ByteArray, offset: Int): Boolean =
+        (offset until minOf(b.size, offset + 128 * 1024)).any { i ->
+            val first = frame(b, i) ?: return@any false
+            first.offset + first.length < b.size && frame(b, first.offset + first.length) != null
+        }
+
     /** Where the audio starts (after ID3v2) and ends (before APE, Lyrics3 and ID3v1 at the end). */
     fun audioBounds(b: ByteArray): Pair<Int, Int> {
         var start = 0

@@ -28,20 +28,28 @@ class MemoryStore : LibraryStore {
     var playlists = listOf<Playlist>()
     var genres = listOf<Genre>()
     var state = SyncState()
+    private val songsRead = ConcurrentHashMap<String, Int>()
 
-    override suspend fun albumStamps() = albums.mapValues {
-        AlbumStamp(it.value.songCount, it.value.changed, it.value.duration, it.value.playCount, it.value.played)
+    override suspend fun albumStamps() = albums.mapValues { (id, album) ->
+        AlbumStamp(album.songCount, album.changed, album.duration, album.playCount, album.played, songsRead[id], songs.values.count { it.albumId == id })
     }
     override suspend fun putArtists(artists: List<Artist>) = artists.forEach { this.artists[it.id] = it }
-    override suspend fun putAlbums(albums: List<Album>) = albums.forEach { this.albums[it.id] = it.copy(song = null) }
+    override suspend fun putAlbums(albums: List<Album>, unread: Set<String>) {
+        albums.forEach { this.albums[it.id] = it.copy(song = null) }
+        unread.forEach { songsRead[it] = AlbumStamp.UNREAD }
+    }
     override suspend fun replaceAlbumSongs(songsByAlbum: Map<String, List<Song>>) {
         for ((albumId, list) in songsByAlbum) {
             val keep = list.map { it.id }.toSet()
             songs.values.removeIf { it.albumId == albumId && it.id !in keep }
             list.forEach { songs[it.id] = it }
+            songsRead[albumId] = list.size
         }
     }
-    override suspend fun replacePlaylists(playlists: List<Playlist>) { this.playlists = playlists }
+    override suspend fun replacePlaylists(playlists: List<Playlist>) {
+        val before = this.playlists.associateBy { it.id }
+        this.playlists = playlists.map { it.copy(entry = it.entry ?: before[it.id]?.entry) }
+    }
     override suspend fun replaceGenres(genres: List<Genre>) { this.genres = genres }
     override suspend fun deleteAlbumsNotIn(keep: Set<String>): Int {
         val gone = albums.keys.filter { it !in keep }
@@ -73,6 +81,9 @@ class LibrarySyncTest {
         "al2" to ("t1" to listOf("s3")),
     )
 
+    /** Albums and playlists the server fails to send. */
+    private var broken = setOf<String>()
+
     /** Album id → (play count, last played), as the server counts them. */
     private var plays = mapOf<String, Pair<Int, String>>()
 
@@ -84,6 +95,9 @@ class LibrarySyncTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val url = request.requestUrl!!
+                if (url.pathSegments.last() in setOf("getAlbum", "getPlaylist") && url.queryParameter("id") in broken) {
+                    return MockResponse().setResponseCode(502)
+                }
                 val body = when (url.pathSegments.last()) {
                     "ping" -> ok("")
                     "getArtists" -> ok(""","artists":{"index":[{"name":"A","artist":[{"id":"ar1","name":"Artist"}]}]}""")
@@ -164,6 +178,45 @@ class LibrarySyncTest {
         val again = sync(store).run(SyncMode.CHECK)
         assertTrue(again.upToDate)
         assertTrue(albumRequests.isEmpty())
+    }
+
+    @Test
+    fun whatDidntArriveIsReadAgain() = runTest {
+        val store = MemoryStore()
+        broken = setOf("al2", "p1")
+        val first = sync(store).run(SyncMode.FULL)
+        assertEquals(2, first.errors.size)
+        assertEquals(setOf("s1", "s2"), store.songs.keys)
+        // The server is fine again and nothing changed on it: the missing album is read now.
+        broken = emptySet()
+        assertTrue(sync(store).quickCheck().changed)
+        albumRequests.clear()
+        val second = sync(store).run(SyncMode.CHECK)
+        assertEquals(listOf("al2"), albumRequests)
+        assertTrue(second.errors.isEmpty() && !second.upToDate)
+        assertEquals(setOf("s1", "s2", "s3"), store.songs.keys)
+        assertEquals(listOf("s1"), store.playlists.single().entry!!.map { it.id })
+        // A playlist that can't be read once keeps its songs.
+        broken = setOf("p1")
+        val third = sync(store).run(SyncMode.CHECK)
+        assertEquals(1, third.errors.size)
+        assertFalse(third.upToDate)
+        assertEquals(listOf("s1"), store.playlists.single().entry!!.map { it.id })
+        broken = emptySet()
+        albumRequests.clear()
+        assertTrue(sync(store).run(SyncMode.CHECK).upToDate)
+        assertTrue(albumRequests.isEmpty())
+    }
+
+    @Test
+    fun whichAlbumsAreIncomplete() {
+        val album = Album(id = "a", name = "A", songCount = 10)
+        fun stamp(read: Int?, stored: Int) = AlbumStamp(10, null, null, songsRead = read, songsStored = stored)
+        assertTrue(stamp(AlbumStamp.UNREAD, 0).isIncomplete(album))
+        assertTrue(stamp(null, 6).isIncomplete(album), "from before Kultr kept count, with songs missing")
+        assertFalse(stamp(null, 10).isIncomplete(album))
+        assertFalse(stamp(10, 10).isIncomplete(album))
+        assertFalse(stamp(9, 9).isIncomplete(album), "a server that counts differently")
     }
 
     @Test

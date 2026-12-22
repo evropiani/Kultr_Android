@@ -3,6 +3,7 @@ package app.kultr.core.local
 import app.kultr.core.api.Song
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -44,6 +45,39 @@ class LocalCatalogTest {
         assertEquals("mp3", song.suffix)
         assertTrue(song.id.startsWith(LocalCatalogBuilder.SONG_PREFIX))
         assertEquals(song.id, LocalCatalogBuilder.songId(song.path!!))
+    }
+
+    @Test
+    fun foldersThatCantBeReadKeepTheirSongs() {
+        val all = LocalCatalogBuilder.build(
+            listOf(
+                track("1.flac", "Music/Big/CD1", album = "Big", artist = "C", albumArtist = "C", genre = "Rock"),
+                track("2.flac", "Music/Big/CD2", album = "Big", artist = "C", albumArtist = "C", genre = "Rock"),
+                track("a.mp3", "Music/Card", album = "Card", artist = "D", genre = "Folk"),
+                track("b.mp3", "Music/Here", album = "Here", artist = "E", genre = "Folk"),
+            ),
+        )
+        val seen = LocalCatalogBuilder.build(
+            listOf(track("1.flac", "Music/Big/CD1", album = "Big", artist = "C", albumArtist = "C", genre = "Rock"), track("b.mp3", "Music/Here", album = "Here", artist = "E", genre = "Folk")),
+        )
+        val kept = all.songs.filter { "CD2" in it.path!! || "Card" in it.path!! }.map { it.copy(starred = "yes") }
+        val catalog = seen.keeping(kept, { id -> all.albums.find { it.id == id } }, { id -> all.artists.find { it.id == id } })
+        assertEquals(all.songs.map { it.id }.toSet(), catalog.songs.map { it.id }.toSet())
+        assertEquals(all.albums.map { it.id to it.songCount }.toSet(), catalog.albums.map { it.id to it.songCount }.toSet())
+        assertEquals(all.artists.map { it.id }.toSet(), catalog.artists.map { it.id }.toSet())
+        assertEquals(all.genres.toSet(), catalog.genres.toSet())
+        assertEquals(2, catalog.songs.count { it.starred == "yes" })
+    }
+
+    @Test
+    fun whatMayBeInAFolderThatCantBeRead() {
+        val root = "primary:Music"
+        val closed = listOf("primary:Music/B")
+        assertTrue(mayBeHidden("primary:Music/B/c.mp3", closed, root) && mayBeHidden("primary:Music/B/x/c.mp3", closed, root))
+        assertFalse(mayBeHidden("primary:Music/BB/d.mp3", closed, root) || mayBeHidden("primary:Music/a.mp3", closed, root))
+        assertTrue(mayBeHidden("primary:Music/a.mp3", listOf(root), root), "the whole folder")
+        assertTrue(mayBeHidden("4711", listOf("815"), "42"), "storage without paths")
+        assertFalse(mayBeHidden("primary:Music/a.mp3", emptyList(), root))
     }
 
     @Test

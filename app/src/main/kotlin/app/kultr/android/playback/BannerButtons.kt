@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionCommands
 import app.kultr.android.R
 import app.kultr.core.engine.PlayMode
 import app.kultr.core.util.t
@@ -69,11 +70,12 @@ internal object BannerButtons {
     }
 
     /**
-     * What a controller that connects gets: the mode and like commands on
-     * top of what Media3 grants by default (the full set for a trusted
-     * controller, such as Kultr's own player, System UI and Media3's
-     * notification controller, which is what the system's banner is built
-     * from; the reduced one for anything else), and [buttons].
+     * What a controller that connects gets, [welcome] or not (see
+     * [Visitors]): everything Media3 grants a trusted one, such as Kultr's
+     * own player, System UI and Media3's notification controller, which is
+     * what the system's banner is built from, plus the mode and like commands
+     * and [buttons]. A controller Android 8 can't name gets what the banner
+     * needs and no library. Any other app is turned away.
      *
      * Not built on super.onConnect: that is an empty placeholder (no
      * commands at all) that Media3 swaps for these defaults only when it
@@ -84,14 +86,15 @@ internal object BannerButtons {
         session: MediaSession,
         controller: MediaSession.ControllerInfo,
         buttons: List<CommandButton>,
+        welcome: Boolean = controller.isTrusted,
     ): MediaSession.ConnectionResult {
-        val trusted = controller.isTrusted
-        val sessionCommands = if (trusted) {
+        if (!welcome && !Visitors.isNameless(controller)) return MediaSession.ConnectionResult.reject()
+        val sessionCommands = if (welcome) {
             MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
         } else {
-            MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_SESSION_AND_LIBRARY_COMMANDS
+            SessionCommands.EMPTY
         }
-        val playerCommands = if (trusted) {
+        val playerCommands = if (welcome) {
             MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
         } else {
             MediaSession.ConnectionResult.DEFAULT_UNTRUSTED_PLAYER_COMMANDS

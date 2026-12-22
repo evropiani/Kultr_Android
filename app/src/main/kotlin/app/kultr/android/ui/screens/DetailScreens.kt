@@ -455,7 +455,7 @@ fun PlaylistScreen(id: String) {
                 if (!editable) emptyList() else listOf(
                     MenuAction(t("Remove from this playlist"), Icons.Rounded.RemoveCircleOutline) {
                         actions.launch {
-                            graph.library.removeFromPlaylist(id, listOf(index))?.let { graph.messages.error(it) }
+                            graph.library.removeFromPlaylist(id, songs, index)?.let { graph.messages.error(it) }
                         }
                     },
                 )

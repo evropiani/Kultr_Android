@@ -17,6 +17,7 @@ import app.kultr.core.edit.NavidromeFiles
 import app.kultr.core.edit.RemoteFiles
 import app.kultr.core.edit.ServerPathFinder
 import app.kultr.core.edit.SftpFiles
+import app.kultr.core.edit.SwapUnsureError
 import app.kultr.core.edit.WebDAVFiles
 import app.kultr.core.sync.SyncMode
 import app.kultr.core.util.t
@@ -265,7 +266,11 @@ class EditingCenter(private val graph: AppGraph) {
         val client = graph.auth.client.value ?: throw EditError(t("Kultr isn't connected to the server."))
         val request = Request.Builder().url(client.downloadUrl(song.id)).build()
         graph.http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw EditError(t("The server didn't send the file. Downloads may be switched off for this account."))
+            // Navidrome says no with a message in place of the file, and calls that a success.
+            val type = response.body.contentType()
+            if (!response.isSuccessful || type?.subtype?.lowercase() in setOf("json", "xml", "html")) {
+                throw EditError(t("The server didn't send the file. Downloads may be switched off for this account."))
+            }
             val suggested = response.header("Content-Disposition")?.let { Regex("filename\\*?=\"?(?:UTF-8'')?([^\";]+)").find(it)?.groupValues?.get(1) }
             val ext = song.suffix?.takeIf { it.isNotBlank() }?.lowercase() ?: suggested?.substringAfterLast('.', "")?.lowercase()?.ifEmpty { null } ?: "mp3"
             val target = workFile("original", ext)
@@ -391,6 +396,9 @@ class EditingCenter(private val graph: AppGraph) {
         val backup = withContext(Dispatchers.IO) { backups.add(original, song, profile.id, path, local = false) }
         try {
             files.replace(path, edited, progress)
+        } catch (error: SwapUnsureError) {
+            // The original may be nowhere else now.
+            throw error
         } catch (error: Exception) {
             backups.remove(backup)
             throw error

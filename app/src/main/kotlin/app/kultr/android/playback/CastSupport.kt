@@ -46,11 +46,11 @@ object CastSupport {
  * so the app still knows exactly which track is playing on the receiver.
  */
 @UnstableApi
-class KultrMediaItemConverter : MediaItemConverter {
+class KultrMediaItemConverter(private val client: () -> SubsonicClient?) : MediaItemConverter {
     private val base = DefaultMediaItemConverter()
 
     override fun toMediaQueueItem(mediaItem: MediaItem): MediaQueueItem {
-        val item = base.toMediaQueueItem(mediaItem)
+        val item = base.toMediaQueueItem(withServerCover(mediaItem))
         val song = mediaItem.mediaMetadata.extras?.getString(MediaItems.EXTRA_SONG) ?: return item
         val info = item.media ?: return item
         val custom = JSONObject(info.customData?.toString() ?: "{}").put(KEY_SONG, song)
@@ -66,9 +66,19 @@ class KultrMediaItemConverter : MediaItemConverter {
         val item = base.toMediaItem(mediaQueueItem)
         val song = mediaQueueItem.media?.customData?.optString(KEY_SONG)?.takeIf { it.isNotEmpty() } ?: return item
         val extras = Bundle(item.mediaMetadata.extras ?: Bundle()).apply { putString(MediaItems.EXTRA_SONG, song) }
-        return item.buildUpon()
-            .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build())
-            .build()
+        val metadata = item.mediaMetadata.buildUpon().setExtras(extras)
+        // And back: the server's address, with the login, stays between Kultr and the receiver.
+        val known = MediaItems.decode(song)
+        metadata.setArtworkUri(if (known == null || known.isRadio) null else MediaItems.artworkUri(known.artworkId))
+        return item.buildUpon().setMediaMetadata(metadata.build()).build()
+    }
+
+    /** The receiver can't read Kultr's own addresses for covers; it gets the server's, like the music's. */
+    private fun withServerCover(item: MediaItem): MediaItem {
+        val song = MediaItems.songOf(item)?.takeUnless { it.isRadio }
+        val cover = song?.artworkId?.takeUnless { LocalLibrary.isLocalArt(it) }
+        val address = LocalLibrary.artwork(cover, 512, client())?.let(Uri::parse)
+        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(address).build()).build()
     }
 
     private companion object {

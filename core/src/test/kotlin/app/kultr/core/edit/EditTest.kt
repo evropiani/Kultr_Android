@@ -384,6 +384,10 @@ class TagWriterTest {
         assertEquals(EditableFormat.MP4, EditableFormat.detect(mp4(false).first, "bin"))
         assertEquals(EditableFormat.WAV, EditableFormat.detect(wav(1, 8_000, false), "bin"))
         assertNull(EditableFormat.detect(utf8("OggS-not-supported"), "ogg"))
+        // Some files have junk before the sound, but a server's "no" isn't a song, whatever its name.
+        assertEquals(EditableFormat.MP3, EditableFormat.detect(ByteArray(300) + mp3(3, ByteArray(0)), "mp3"))
+        assertNull(EditableFormat.detect(utf8("{\"subsonic-response\":{\"status\":\"failed\",\"error\":{\"code\":50}}}"), "mp3"))
+        assertNull(EditableFormat.detect(utf8("<?xml version=\"1.0\"?><subsonic-response status=\"failed\"/>"), "mp3"))
     }
 
     @Test
