@@ -3,7 +3,8 @@ name: Release
 # Publishes a signed APK as a GitHub release. Either push a tag like v1.0.0
 # (matching versionName in app/build.gradle.kts), or run this workflow from
 # the Actions tab with that tag: a tag that does not exist yet is created on
-# the commit the run was started from.
+# the commit the run was started from. With "check_only" the APK is built and
+# signed but not published, to test the signing key.
 on:
   push:
     tags: ['v*']
@@ -12,6 +13,10 @@ on:
       tag:
         description: Version tag to release, e.g. v1.0.0
         required: true
+      check_only:
+        description: Only build and check the signature, publish nothing
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -47,17 +52,25 @@ jobs:
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
+      # The key is kept only in repository secrets (see README → Signing):
+      # KULTR_KEYSTORE_BASE64 is the keystore, itself encrypted with
+      # KULTR_SIGNING_PASSPHRASE. Without both, the release stops here.
       - name: Unlock the signing key
         env:
+          KULTR_KEYSTORE_BASE64: ${{ secrets.KULTR_KEYSTORE_BASE64 }}
           KULTR_SIGNING_PASSPHRASE: ${{ secrets.KULTR_SIGNING_PASSPHRASE }}
         run: |
-          if [ -z "$KULTR_SIGNING_PASSPHRASE" ]; then
-            echo "::error::Add the KULTR_SIGNING_PASSPHRASE secret under Settings → Secrets and variables → Actions, then run this workflow again."
-            exit 1
-          fi
+          for NAME in KULTR_KEYSTORE_BASE64 KULTR_SIGNING_PASSPHRASE; do
+            if [ -z "${!NAME}" ]; then
+              echo "::error::Add the $NAME secret under Settings → Secrets and variables → Actions, then run this workflow again."
+              exit 1
+            fi
+          done
+          echo "$KULTR_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/kultr-release.p12.enc"
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 \
-            -in signing/kultr-release.p12.enc -out "$RUNNER_TEMP/kultr-release.p12" \
+            -in "$RUNNER_TEMP/kultr-release.p12.enc" -out "$RUNNER_TEMP/kultr-release.p12" \
             -pass env:KULTR_SIGNING_PASSPHRASE
+          rm -f "$RUNNER_TEMP/kultr-release.p12.enc"
           echo "KULTR_KEYSTORE_FILE=$RUNNER_TEMP/kultr-release.p12" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
@@ -72,7 +85,10 @@ jobs:
           KULTR_KEYSTORE_PASSWORD: ${{ secrets.KULTR_SIGNING_PASSPHRASE }}
         run: ./gradlew --console=plain :core:test :app:assembleRelease
 
+      # An APK signed with any other key would not install over existing copies.
       - name: Verify the signature
+        env:
+          CERTIFICATE: 3c26164afd6fc130f57da52b4f04ab2be83c892550896fc94357d2e0b8516fe0
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
           if [ ! -f "$APK" ]; then
@@ -81,12 +97,18 @@ jobs:
             exit 1
           fi
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$APKSIGNER" verify --print-certs "$APK"
+          "$APKSIGNER" verify --print-certs "$APK" | tee "$RUNNER_TEMP/certs.txt"
+          SIGNED=$(sed -n 's/.*certificate SHA-256 digest: //p' "$RUNNER_TEMP/certs.txt" | sort -u)
+          if [ "$SIGNED" != "$CERTIFICATE" ]; then
+            echo "::error::The APK is not signed with the Kultr release key."
+            exit 1
+          fi
           cp "$APK" "Kultr-$VERSION.apk"
           sha256sum "Kultr-$VERSION.apk" > "Kultr-$VERSION.apk.sha256"
           rm -f "$KULTR_KEYSTORE_FILE"
 
       - name: Publish the release
+        if: ${{ !inputs.check_only }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

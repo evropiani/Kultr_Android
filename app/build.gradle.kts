@@ -34,7 +34,7 @@ androidComponents {
 }
 
 // Release signing comes from the environment, so no key or password lives in
-// the build: the release workflow unlocks signing/kultr-release.p12.enc and
+// the build: the release workflow takes the key from the repository secrets and
 // points KULTR_KEYSTORE_FILE at it. Without it, release builds stay unsigned.
 val releaseKeystore = System.getenv("KULTR_KEYSTORE_FILE")?.let { file(it) }?.takeIf { it.isFile }
 
