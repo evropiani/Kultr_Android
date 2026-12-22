@@ -8,10 +8,12 @@ build/
 /captures
 .externalNativeBuild
 .cxx
-# Signing keys: only the encrypted release key belongs in the repository.
+# Signing keys live only in the repository secrets (see README, Signing).
+/signing/
 *.keystore
 *.jks
 *.p12
+*.p12.enc
 !debug.keystore
 
 # Signing keys and credentials: never commit (see CLAUDE.md)

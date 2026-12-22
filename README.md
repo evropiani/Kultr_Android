@@ -172,10 +172,18 @@ Bump `versionCode` and `versionName` in `app/build.gradle.kts`, add notes as
 from the Actions tab on `main` with the tag `v1.0.1`, which creates it.
 
 The release workflow builds and signs the APK and publishes it as a GitHub
-release. The signing key is kept in the repository encrypted
-(`signing/kultr-release.p12.enc`); the workflow unlocks it with the
-`KULTR_SIGNING_PASSPHRASE` repository secret. Keep that passphrase somewhere
-safe: without it, no update can be signed to install over existing copies.
+release. To try that without publishing anything, start it with **check_only**
+and the tag of an existing release.
+
+### Signing
+
+The signing key is kept only in two repository secrets:
+`KULTR_KEYSTORE_BASE64`, the PKCS#12 keystore encrypted with OpenSSL and then
+base64-encoded, and `KULTR_SIGNING_PASSPHRASE`, which unlocks both. The
+workflow stops if either is missing, or if the APK isn't signed with the
+release key above; no signing key is ever committed to this repository. GitHub
+never shows a secret again, so keep a copy of both somewhere safe: without
+them, no update can be signed to install over existing copies.
 
 ## How it is put together
 
