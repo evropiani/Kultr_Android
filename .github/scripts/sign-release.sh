@@ -16,7 +16,10 @@ set -euo pipefail
 IN="$1"
 OUT="$2"
 export OLD_PASS NEW_PASS
-TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/[0-9]* | grep -v -- - | sort -V | tail -1)
+# The newest build tools that aren't a preview ("37.0.0-rc1").
+VERSION=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -name '[0-9]*' ! -name '*-*' -printf '%f\n' | sort -V | tail -1)
+TOOLS="$ANDROID_HOME/build-tools/$VERSION"
+echo "Build tools ${VERSION:-not found} in $ANDROID_HOME"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
