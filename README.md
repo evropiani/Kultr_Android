@@ -13,6 +13,18 @@ downloads for offline listening.
 On first start a short welcome asks where your music is (a Navidrome server
 or folders on this phone) and shows around the app.
 
+<p>
+  <img src="docs/screenshots/1-home.jpg" alt="Home" width="19%">
+  <img src="docs/screenshots/2-albums.jpg" alt="Albums" width="19%">
+  <img src="docs/screenshots/3-album.jpg" alt="An album" width="19%">
+  <img src="docs/screenshots/4-player.jpg" alt="The player" width="19%">
+  <img src="docs/screenshots/5-dark-home.jpg" alt="Home in dark mode" width="19%">
+</p>
+
+The screenshots show a made-up library (Kultr's `scripts/demo`): the music,
+covers and names were all made for them. `.github/workflows/screenshots.yml`
+takes them again when started by hand.
+
 ## Features
 
 - **Cream, with glass where things float.** Cream pages, warm black text and
