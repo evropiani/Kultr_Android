@@ -7,6 +7,11 @@
             android:name=".e2e.PlayOnDeviceTest"
             android:exported="true"
             android:permission="android.permission.DUMP" />
+        <!-- The store screenshots: .github/screenshots/run.sh. -->
+        <receiver
+            android:name=".e2e.ScreenshotDriver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
         <activity
             android:name=".e2e.DevicesSettingsActivity"
             android:exported="false"

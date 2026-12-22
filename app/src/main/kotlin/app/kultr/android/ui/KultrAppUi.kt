@@ -60,6 +60,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.kultr.android.AppGraph
+import app.kultr.android.BuildConfig
 import app.kultr.android.data.MessageKind
 import app.kultr.android.data.ServerProfile
 import app.kultr.android.ui.components.AddToPlaylistDialog
@@ -269,6 +270,23 @@ private fun MainUi(
     }
     LaunchedEffect(openDownloadsRequest) {
         if (openDownloadsRequest > 0) actions.openDownloads()
+    }
+    if (BuildConfig.DEBUG) {
+        val routeRequest by ScreenshotRoutes.requests.collectAsStateWithLifecycle()
+        LaunchedEffect(routeRequest) {
+            val route = routeRequest?.second ?: return@LaunchedEffect
+            when (route) {
+                "player" -> playerOpen = true
+                Routes.HOME -> {
+                    playerOpen = false
+                    nav.popBackStack(Routes.HOME, inclusive = false)
+                }
+                else -> {
+                    playerOpen = false
+                    nav.navigate(route) { launchSingleTop = true }
+                }
+            }
+        }
     }
     LaunchedEffect(Unit) {
         graph.messages.messages.collect { message ->

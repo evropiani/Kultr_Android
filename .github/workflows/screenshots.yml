@@ -1,0 +1,92 @@
+name: Screenshots
+
+# Started by hand. Takes the README's screenshots in an emulator against a
+# demo server with Kultr's made-up library (no real artists' music or
+# pictures), and pushes them to the ci-screenshots branch.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: screenshots
+  cancel-in-progress: true
+
+jobs:
+  shots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          SDK="$ANDROID_HOME/cmdline-tools/latest/bin"
+          IMAGE="system-images;android-35;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          yes | "$SDK/sdkmanager" --install emulator platform-tools "$IMAGE" > /dev/null
+          echo no | "$SDK/avdmanager" create avd -n phone -k "$IMAGE" -d pixel_7
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          sleep 5
+          kill -0 $! || { cat emulator.log; exit 1; }
+
+      - name: Demo library scripts
+        run: |
+          mkdir -p demo
+          for f in library.py seed.py server.sh; do
+            curl -fsSL --retry 3 -o "demo/$f" "https://raw.githubusercontent.com/evropiani/Kultr/main/scripts/demo/$f"
+          done
+          chmod +x demo/server.sh
+
+      - name: Demo library
+        uses: actions/cache@v4
+        with:
+          path: demo-music
+          key: demo-music-${{ hashFiles('demo/library.py') }}
+
+      - name: Demo server
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -d demo-music ]; then
+            pip install --quiet numpy soundfile mutagen pillow
+            python demo/library.py demo-music > /dev/null
+          fi
+          demo/server.sh demo-music 4533
+
+      - name: Build
+        run: ./gradlew --console=plain -q :app:assembleDebug
+
+      - name: Take the pictures
+        run: |
+          timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' || { tail -50 emulator.log; exit 1; }
+          .github/screenshots/run.sh
+
+      - name: Keep the pictures
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -d shots ] || exit 0
+          cp "$RUNNER_TEMP/navidrome/navidrome.log" shots/ 2>/dev/null || true
+          cd shots
+          git init -q
+          git checkout -q -b ci-screenshots
+          git add .
+          git -c user.name="Kultr CI" -c user.email="ci@kultr.invalid" commit -qm "Screenshots for ${GITHUB_SHA}"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-screenshots
