@@ -118,7 +118,11 @@ fun SyncScreen() {
                                 )
                                 if (s.errors.isNotEmpty()) {
                                     Text(
-                                        if (local) s.errors.take(3).joinToString(" ") else t("%@ albums could not be read: %@", s.errors.size, s.errors.take(3).joinToString("; ")),
+                                        if (local) {
+                                            s.errors.take(3).joinToString(" ")
+                                        } else {
+                                            t("Not everything could be read. The next sync tries the rest again.") + " " + s.errors.take(3).joinToString("; ")
+                                        },
                                         color = colors.warning,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
