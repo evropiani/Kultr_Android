@@ -46,8 +46,8 @@ android {
         applicationId = "app.kultr.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "2.6.0"
+        versionCode = 24
+        versionName = "2.6.1"
     }
 
     signingConfigs {
