@@ -1,0 +1,47 @@
+ok    the app made its link in the account (2042 ms)
+ok    the app answered the question (450 ms)
+      the number is 393 894
+ok    the app let this device in (2274 ms)
+ok    the app said hello (507 ms)
+ok    it says what it plays (0 ms)
+ok    load was done (1162 ms)
+ok    the second song plays there (100 ms)
+ok    its queue came (0 ms)
+ok    next was done (101 ms)
+ok    the third song plays (554 ms)
+ok    seek was done (102 ms)
+ok    from 0:40 (205 ms)
+ok    volume was done (151 ms)
+ok    at 40 % (151 ms)
+ok    pause was done (100 ms)
+ok    it paused (150 ms)
+ok    remove was done (101 ms)
+ok    one song fewer (202 ms)
+ok    move was done (100 ms)
+ok    and two swapped (202 ms)
+ok    play was done (102 ms)
+ok    it plays again (254 ms)
+ok    volume was done (153 ms)
+      told to load 43754 #2
+ok    the app moved its music here (3157 ms)
+ok    and shows the queue of this device (101 ms)
+ok    its own music paused (357 ms)
+      told to pause
+      told to play
+      told to next
+ok    the app says pause (2986 ms)
+ok    the app says play (0 ms)
+ok    the app says next (0 ms)
+      told to seek 30212
+      told to volume 55
+ok    the app says seek (561 ms)
+ok    the app says volume (0 ms)
+      told to remove #4
+ok    the app says remove (766 ms)
+      told to start #2
+ok    the app says start (201 ms)
+      told to pause
+ok    and takes its music back (5113 ms)
+ok    playing there again (1014 ms)
+ok    and paused here (0 ms)
+Play on device works in both directions.
