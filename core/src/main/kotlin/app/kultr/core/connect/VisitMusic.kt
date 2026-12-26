@@ -189,7 +189,12 @@ internal class VisitMusic(
         val suffix = SongRef.onVisit(song, visit.id).sf.orEmpty().lowercase()
         val asIs = suffix.isEmpty() || wanted.isEmpty() || suffix in wanted
         // A downloaded copy may be of another kind than the song on the server.
-        host.fileOf(song)?.let { file -> if (file.format?.let { it in wanted || wanted.isEmpty() } ?: asIs) return file }
+        host.fileOf(song)?.let { file ->
+            // The same kind as there: what the song says about itself knows Apple Lossless from AAC, a file's name doesn't.
+            val same = file.format == null || file.format == song.suffix?.lowercase()
+            val fits = if (same) asIs else wanted.isEmpty() || file.format in wanted
+            if (fits) return file
+        }
         val key = "$id:$asIs"
         val source = synchronized(converted) {
             lately.firstOrNull { it.first == key }?.second ?: scope.async(Dispatchers.IO) { runCatching { open(song, suffix, asIs) }.getOrElse { if (it is CancellationException) throw it else null } }

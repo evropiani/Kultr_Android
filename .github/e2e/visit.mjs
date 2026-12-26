@@ -165,6 +165,8 @@ async function toPhone(laptop, title) {
   await laptop.page.locator('.devices__shared .devices__row').first().click()
   await phoneIs(`plays “${title}” from the browser’s server`, 30, (now) => now.own.playing === 'PLAYING' && now.title === title && now.at > 1_000 && now.own.id?.startsWith('konnekt:'))
   await laptop.quiet('is quiet meanwhile')
+  // It closes by itself once the music is there.
+  await laptop.sheet.waitFor({ state: 'hidden', timeout: 10_000 })
 }
 
 try {
