@@ -110,7 +110,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: evropiani/Kultr
-          ref: cc/project-thread-snakb8
+          ref: main
           path: web
 
       - name: Build
