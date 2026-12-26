@@ -157,7 +157,7 @@ const server = http.createServer((request, response) => {
       case 'getScanStatus':
         return ok({ scanStatus: { scanning: false, count: songs.length, lastScan: created } })
       case 'getPlaylists':
-        return ok({ playlists: { playlist: [...playlists.values()] } })
+        return ok({ playlists: { playlist: [...playlists.values()].filter((playlist) => playlist.owner === param('u')) } })
       case 'getPlaylist':
         return ok({ playlist: { ...playlists.get(param('id')), entry: [] } })
       case 'createPlaylist': {

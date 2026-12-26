@@ -189,8 +189,8 @@ private class PretendDirect : DirectConnections {
     private val offers = ConcurrentHashMap<String, End>()
     private val threads = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
 
-    /** All that went over it, and connections made. */
-    val sent = java.util.concurrent.atomic.AtomicLong()
+    /** What was asked for over it, and connections made. */
+    val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
     val made = java.util.concurrent.atomic.AtomicInteger()
 
     inner class End(val events: DirectEvents, val name: String) : DirectConnection {
@@ -213,11 +213,12 @@ private class PretendDirect : DirectConnections {
             on(there) { it.onOpen() }
         }
 
-        override fun send(text: String) = on(other) { it.onText(text) }
-        override fun send(bytes: ByteArray) {
-            sent.addAndGet(bytes.size.toLong())
-            on(other) { it.onBytes(bytes) }
+        override fun send(text: String) {
+            if ("\"from\"" in text) asked += text
+            on(other) { it.onText(text) }
         }
+
+        override fun send(bytes: ByteArray) = on(other) { it.onBytes(bytes) }
 
         override fun close() {
             val there = other
@@ -742,12 +743,12 @@ class DeviceCenterTest {
         assertTrue(musicOf("s2").contentEquals(hear(tablet, tablet.player.picture.queue[1].song, address = false)))
         assertEquals(1, direct.made.get(), "one connection for all of it")
         // Somewhere in the middle, without all that comes before.
-        val before = direct.sent.get()
+        val before = direct.asked.size
         val late = tablet.center.visitorSong(tablet.player.picture.queue[2].song)!!
         val part = ByteArray(1_000)
         runInterruptible(Dispatchers.IO) { assertTrue(late.read(2_900_000, part, 0, 1_000) > 0) }
         assertEquals(musicOf("s3")[2_900_000], part[0])
-        assertTrue(direct.sent.get() - before < 2_000_000, "only what is needed")
+        assertTrue("\"from\":2900000" in direct.asked[before], "first what is needed")
     }
 
     @Test

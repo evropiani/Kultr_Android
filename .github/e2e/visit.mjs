@@ -56,7 +56,7 @@ async function phone(order = 'look', argument = '') {
 }
 const phoneIs = (what, seconds, test) => until(`phone: ${what}`, seconds, async () => {
   const now = await phone()
-  return { ...now, good: test(now) }
+  return { ...now, good: Boolean(test(now)) }
 })
 const picture = (name) => execFileSync('sh', ['-c', `adb exec-out screencap -p > '${shots}/visit-${name}.png'`])
 /** As from the phone's camera or a chat: only typed in, not used yet. */
@@ -102,7 +102,8 @@ async function web(server) {
   await page.locator('.start__go').click()
   await page.locator('.start').waitFor({ state: 'detached' })
   await page.locator('#server').fill(server)
-  await page.locator('#username').fill('demo')
+  // Somebody else on that server: two devices of one person would ask to be linked.
+  await page.locator('#username').fill('friend')
   await page.locator('#password').fill('demo')
   await page.locator('form.login__card button[type=submit]').first().click()
   await page.waitForURL((url) => !url.pathname.endsWith('/login'))
@@ -207,7 +208,7 @@ try {
   await phone('play', 'al2')
   await phoneIs('plays its own music first', 20, (now) => now.playing && now.at > 1_000)
   await phone('pick')
-  await phoneIs('controls the browser', 30, (now) => now.controlling !== null)
+  await phoneIs('controls the browser', 30, (now) => now.controlling)
   await laptop.plays('plays it, straight from the phone', 30, (audio) => !audio.src.includes('/share/'))
   await phoneIs('sends it itself', 5, (now) => now.visits[0].serving)
   await laptop.shoot('visitor')
@@ -226,7 +227,7 @@ try {
   console.log(`      now “${await laptop.title()}”, before “${before}”`)
   adb('shell', `am start -W -n ${APP}/.KultrActivity`)
   await phone('disconnect')
-  await phoneIs('✕ ends it', 10, (now) => now.visits.length === 0 && now.controlling === null)
+  await phoneIs('✕ ends it', 10, (now) => now.visits.length === 0 && !now.controlling)
   await until('browser: ended there too', 10, async () => (await laptop.page.locator('.devices__shared').count()) === 0)
   await laptop.quiet('the visitor’s music stops')
   await laptop.page.context().close()
@@ -257,7 +258,7 @@ try {
   await phoneIs('has nothing to send', 5, (now) => !now.visits[0].serving)
   await laptop.open()
   await laptop.page.locator('.devices__shared .iconbtn').first().click()
-  await phoneIs('ended by the browser’s ✕', 10, (now) => now.visits.length === 0 && now.controlling === null)
+  await phoneIs('ended by the browser’s ✕', 10, (now) => now.visits.length === 0 && !now.controlling)
   await laptop.quiet('stops')
   await until('no share link is left', 15, async () => {
     const answer = await (await fetch('http://127.0.0.1:4533/rest/getShares?u=demo&f=json')).json()

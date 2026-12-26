@@ -91,7 +91,10 @@ class KonnektTest : BroadcastReceiver() {
         val center = graph.devices.center
         when (order) {
             "look" -> Unit
-            "enter" -> center.enter(ConnectCrypto.readCode(with)!!)
+            "enter" -> {
+                graph.devices.typedCode.value = null
+                center.enter(ConnectCrypto.readCode(with)!!)
+            }
             "code" -> center.showVisitCode()
             "off" -> center.setEnabled(false)
             "sheet" -> graph.devices.sheetOpen.value = with == "open"

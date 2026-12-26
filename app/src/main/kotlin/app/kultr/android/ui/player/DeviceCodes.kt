@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kultr.android.KultrApp
 import app.kultr.android.ui.components.Pill
 import app.kultr.android.ui.theme.Kultr
@@ -154,7 +155,8 @@ private fun agreement(): String =
 @Composable
 internal fun CodeEntry(state: DevicesState, typed: String, onScan: () -> Unit, onDone: (connected: Boolean) -> Unit) {
     val graph = KultrApp.graph
-    val signedIn = graph.auth.active.value != null
+    val profile by graph.auth.active.collectAsStateWithLifecycle()
+    val signedIn = profile != null
     val code = ConnectCrypto.readCode(typed)
     val possible = code != null && !state.knocking && (code.kind == CodeKind.VISIT || signedIn)
     Arrived(state, onDone)
