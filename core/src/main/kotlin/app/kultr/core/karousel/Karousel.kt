@@ -79,7 +79,7 @@ class Karousel(
     private class Around(val same: List<Song>, val similar: List<Song>, val similarArtists: List<ArtistRef>)
 
     suspend fun next(input: Input): List<Song> = coroutineScope {
-        val seeds = input.seeds.filter { !it.isRadio && !it.artist.isNullOrBlank() }
+        val seeds = input.seeds.filter { !it.isForeign && !it.artist.isNullOrBlank() }
         if (seeds.isEmpty() || input.count <= 0) return@coroutineScope emptyList()
         val random = input.random
         val artists = seeds.map { ArtistRef(primary(it.artist), it.artistId) }.distinctBy { artistKey(it.name) }.take(3)
@@ -124,7 +124,7 @@ class Karousel(
                 val song = pool.removeFirst()
                 val songKey = key(song)
                 val artist = artistKey(song.artist)
-                if (song.isRadio || song.id in taken || songKey in taken || (perArtist[artist] ?: 0) >= MAX_PER_ARTIST) continue
+                if (song.isForeign || song.id in taken || songKey in taken || (perArtist[artist] ?: 0) >= MAX_PER_ARTIST) continue
                 taken += song.id
                 taken += songKey
                 perArtist[artist] = (perArtist[artist] ?: 0) + 1

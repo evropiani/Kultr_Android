@@ -390,9 +390,9 @@ class PlayerConnection(private val graph: AppGraph) {
 
         /** A Cast receiver has its own. */
         override val volume: Int?
-            get() = graph.hub.volume.value.takeIf { controller?.deviceInfo?.playbackType != DeviceInfo.PLAYBACK_TYPE_REMOTE }
+            get() = graph.volume.percent.value.takeIf { controller?.deviceInfo?.playbackType != DeviceInfo.PLAYBACK_TYPE_REMOTE }
 
-        override fun setVolume(percent: Int) = graph.hub.setVolume(percent)
+        override fun setVolume(percent: Int) = graph.volume.set(percent)
 
         override fun play() = withController { resume(it) }
         override fun pause() = withController { it.pause() }
@@ -454,6 +454,16 @@ class PlayerConnection(private val graph: AppGraph) {
                     c.prepare()
                     c.play()
                 }
+            }
+        }
+
+        override fun dropVisit(visit: String) {
+            // Nothing was ever played here.
+            if (future == null) return
+            withController { c ->
+                val places = (0 until c.mediaItemCount).filter { MediaItems.songOf(c.getMediaItemAt(it))?.kultrVisit?.visit == visit }
+                if (c.currentMediaItemIndex in places) c.pause()
+                places.asReversed().forEach(c::removeMediaItem)
             }
         }
 

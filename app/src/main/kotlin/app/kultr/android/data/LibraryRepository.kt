@@ -439,7 +439,7 @@ class LibraryRepository(private val graph: AppGraph) {
      * there is none yet. Gives back the playlist's id and an error, if any.
      */
     suspend fun fillPlaylist(id: String?, name: String, songs: List<Song>): Pair<String?, String?> {
-        val ids = songs.filter { !it.isRadio }.map { it.id }.take(5000)
+        val ids = songs.filter { !it.isForeign }.map { it.id }.take(5000)
         var playlistId = id
         val error = guard {
             if (local) {

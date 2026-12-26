@@ -142,7 +142,7 @@ fun DetailHeader(
 private fun DownloadPill(songs: List<Song>, label: String) {
     val actions = LocalActions.current
     val downloaded by actions.graph.offline.downloadedIds.collectAsStateWithLifecycle()
-    val missing = songs.count { !it.isRadio && it.id !in downloaded }
+    val missing = songs.count { !it.isForeign && it.id !in downloaded }
     if (songs.isEmpty() || LocalMusicMode.current) return
     if (missing == 0) {
         Pill(t("Remove download"), icon = Icons.Rounded.DownloadDone, onClick = { actions.removeDownloads(songs) })

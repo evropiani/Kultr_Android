@@ -22,5 +22,10 @@
   "box": "q_Kz6U7FVrxQAAcXhvttnTvPNUzvDs3Fnl9aFe6uW5ZvAkdeFQNe0u1Kr7hlgRTjb039zahGdS0-VQY34UHu",
   "code": "K7QM2XPD9FTA",
   "codeRoom": "M13Iy4atA5XbWi6ihHktn5SOdvOx9qQQjYe7ne3wdoI",
-  "codeLinkKey": "9W5s49vD3_Mn3IBdmKLg0gB_BNVHmTq4xb5pupU2t2U"
+  "codeLinkKey": "9W5s49vD3_Mn3IBdmKLg0gB_BNVHmTq4xb5pupU2t2U",
+  "visitCode": "K7QM2XPD",
+  "visitRoom": "eYEEQsYoqOeeZxcJYpPRSTXPTjQV2zMEJQKZq8YuwGY",
+  "visitLinkKey": "q1PwSI9haHCQtz80X3LnLxKwlgh6bOYnkIdjWFfBB7c",
+  "hostPub": "BBByDbh039Q3lp2Gj8RliAC_UGfslyPAHa-BxU1GvaH8rouvklYegjz6E_xsfqdC5q0y7GT9xHLiVwi9N6IoSYQ",
+  "visitSecret": "7hqOURSOVlLnOsfbv9OCyfDfgpcoZZkgHeUmiyd9sKg"
 }

@@ -64,7 +64,7 @@ data class Station(
      * is the day ("2026-01-31") a track must have been added on or after.
      */
     fun matches(song: Song, analysis: TrackAnalysis?, tagged: Set<String> = emptySet(), addedSince: String? = null): Boolean {
-        if (song.isRadio) return false
+        if (song.isForeign) return false
         if (!tags.isNullOrEmpty() && song.albumId !in tagged && song.artistId !in tagged) return false
         // ISO dates sort as text; the day is enough.
         if (addedSince != null && addedDays != null && (song.created?.take(10) ?: return false) < addedSince) return false

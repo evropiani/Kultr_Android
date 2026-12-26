@@ -24,6 +24,7 @@ import app.kultr.android.edit.EditingCenter
 import app.kultr.android.data.db.KultrDatabase
 import app.kultr.core.settings.StudioStyle
 import kotlinx.coroutines.flow.MutableStateFlow
+import app.kultr.android.playback.PhoneVolume
 import app.kultr.android.playback.PlaybackHub
 import app.kultr.android.playback.PlayerConnection
 import kotlinx.coroutines.CoroutineScope
@@ -88,9 +89,10 @@ class AppGraph(val app: Application) {
 
     /** A Kultr Studio style someone shared (a kultr://style/ link or file), waiting to be looked at. */
     val incomingStyle = MutableStateFlow<StudioStyle?>(null)
+    val volume = PhoneVolume(this)
     val player = PlayerConnection(this)
 
-    /** Play on device: this phone as a remote control for the other Kultrs, and they for it. */
+    /** Konnekt: this phone as a remote control for the other Kultrs, and they for it. */
     val devices = Devices(this)
 
     /** Song editing: trimming, cutting and tags, saved to the server's files or the phone's. */

@@ -284,7 +284,7 @@ fun SaveSessionDialog(played: List<Song>, queue: List<Song>, onDismiss: () -> Un
     val graph = actions.graph
     var name by remember { mutableStateOf(t("Session, %@", LocalDateTime.now().format(DateTimeFormatter.ofPattern(t("d MMM, HH:mm"))))) }
     var whole by remember { mutableStateOf(played.isEmpty()) }
-    val songs = (if (whole) queue else played).filter { !it.isRadio }
+    val songs = (if (whole) queue else played).filter { !it.isForeign }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(t("Save as a playlist")) },

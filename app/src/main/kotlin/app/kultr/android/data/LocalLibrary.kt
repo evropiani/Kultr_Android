@@ -19,6 +19,7 @@ import app.kultr.android.data.db.RoomLibraryStore
 import app.kultr.android.data.db.toAlbum
 import app.kultr.android.data.db.toArtist
 import app.kultr.android.data.db.toSong
+import app.kultr.core.connect.Visiting
 import app.kultr.core.api.Album
 import app.kultr.core.api.Artist
 import app.kultr.core.api.Song
@@ -476,7 +477,8 @@ class LocalLibrary(private val graph: AppGraph) {
         /** What to load for a cover: the image itself in a local library, the server's cover art otherwise. */
         fun artwork(coverId: String?, size: Int, client: SubsonicClient?): String? = when {
             coverId.isNullOrEmpty() -> null
-            isLocalArt(coverId) -> coverId
+            // And a visitor's cover comes from the visitor (VisitCoverFetcher).
+            isLocalArt(coverId) || Visiting.coverOf(coverId) != null -> coverId
             else -> client?.coverArtUrl(coverId, size)
         }
     }

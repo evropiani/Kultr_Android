@@ -19,9 +19,12 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import app.kultr.android.AppGraph
+import app.kultr.android.KultrApp
 import app.kultr.android.data.LocalLibrary
+import app.kultr.core.connect.VisitorSong
 import app.kultr.core.engine.Deck
 import app.kultr.core.engine.DeckListener
 import app.kultr.core.engine.DeckStatus
@@ -49,12 +52,21 @@ class DeckSources(context: Context, private val graph: AppGraph) {
         extractors,
     )
 
+    /** A song on a shared device (Konnekt). It isn't kept: it goes when the device does. */
+    private fun visitorSource(item: QueueItem, builder: MediaItem.Builder): MediaSource {
+        val source = VisitDataSource.Factory(graph.devices.center.visitorSong(item.song), http)
+        return ProgressiveMediaSource.Factory(source, extractors)
+            .setLoadErrorHandlingPolicy(VisitDataSource.patience)
+            .createMediaSource(builder.setUri(VisitDataSource.NOWHERE).build())
+    }
+
     fun sourceFor(item: QueueItem): MediaSource {
         val song = item.song
         val builder = MediaItem.Builder().setMediaId("q:${item.uid}").setTag(item)
         song.kultrStreamUrl?.let { url ->
             return plain.createMediaSource(builder.setUri(url).build())
         }
+        if (song.kultrVisit != null) return visitorSource(item, builder)
         // Music on the phone plays straight from its file.
         LocalLibrary.uriOf(song)?.let { uri ->
             return plain.createMediaSource(builder.setUri(uri).build())
@@ -256,7 +268,14 @@ class ExoDeck(
         listener?.onAutoAdvanced(this, next)
     }
 
-    private fun describe(error: PlaybackException): String = when (error.errorCode) {
+    private fun describe(error: PlaybackException): String {
+        val trouble = VisitDataSource.troubleIn(error)
+        val song = current?.song
+        if (trouble == null || song == null) return describeCode(error)
+        return KultrApp.graph.devices.center.visitorSong(song)?.explain(trouble) ?: VisitorSong.ENDED()
+    }
+
+    private fun describeCode(error: PlaybackException): String = when (error.errorCode) {
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
             t("The server refused to stream “%@”.", current?.song?.title)
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,

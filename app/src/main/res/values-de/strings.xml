@@ -1,5 +1,6 @@
 <resources>
     <string name="channel_downloads">Downloads</string>
+    <string name="channel_konnekt">Konnekt</string>
 
     <!-- Home screen widget -->
     <string name="widget_name">Kultr — Wird gespielt</string>

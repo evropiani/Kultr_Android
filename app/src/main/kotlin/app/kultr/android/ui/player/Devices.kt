@@ -15,15 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Keyboard
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -60,19 +63,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kultr.android.KultrApp
+import app.kultr.android.data.MessageKind
+import app.kultr.android.data.UiMessage
 import app.kultr.android.ui.components.ConfirmDialog
 import app.kultr.android.ui.components.Pill
 import app.kultr.android.ui.components.SettingRow
@@ -83,13 +88,16 @@ import app.kultr.core.connect.DevicesState
 import app.kultr.core.connect.JoinRequest
 import app.kultr.core.connect.KnownDevice
 import app.kultr.core.connect.LinkedDevice
+import app.kultr.core.connect.VisitShown
 import app.kultr.core.util.t
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /*
- * Play on device: the button, the list of devices, letting new ones in, and
- * the settings.
+ * Konnekt: the button, the two lists of devices, letting new ones in, and the
+ * settings. Its codes are in DeviceCodes.kt.
  */
 
 private fun iconFor(os: String): ImageVector = when (os) {
@@ -117,7 +125,7 @@ fun DevicesButton() {
     IconButton(onClick = { KultrApp.graph.devices.sheetOpen.value = true }) {
         Icon(
             Icons.Rounded.Devices,
-            contentDescription = if (controlled != null) t("Playing on %@", controlled) else t("Play on device"),
+            contentDescription = if (controlled != null) t("Playing on %@", controlled) else t("Konnekt"),
             tint = if (controlled != null) colors.accent else colors.ink2,
         )
     }
@@ -125,7 +133,7 @@ fun DevicesButton() {
 
 // ------------------------------------------------------------------ sheet --
 
-/** The list of devices, and "Allow this device?" wherever Kultr is when a new one asks. */
+/** The lists of devices, and "Allow this device?" wherever Kultr is when a new one asks. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DevicesSheetHost() {
@@ -136,12 +144,16 @@ fun DevicesSheetHost() {
     if (!open && state.requests.isEmpty() && !confirming) return
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    fun closed() {
+        devices.sheetOpen.value = false
+        devices.typedCode.value = null
+    }
     fun close() {
-        scope.launch { sheet.hide() }.invokeOnCompletion { devices.sheetOpen.value = false }
+        scope.launch { sheet.hide() }.invokeOnCompletion { closed() }
     }
     ModalBottomSheet(
         onDismissRequest = {
-            devices.sheetOpen.value = false
+            closed()
             devices.center.ignoreRequests()
             devices.center.confirmLink(false)
         },
@@ -168,23 +180,99 @@ fun DevicesSheetHost() {
 
 @Composable
 private fun DevicesPanel(state: DevicesState, onDone: () -> Unit) {
-    val center = KultrApp.graph.devices.center
+    val graph = KultrApp.graph
+    val center = graph.devices.center
+    val typed by graph.devices.typedCode.collectAsStateWithLifecycle()
+    var scanning by rememberSaveable { mutableStateOf(false) }
     // Phones that went to sleep still look connected until they are asked.
     LaunchedEffect(Unit) { center.lookAround() }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Title(t("Play on device"), Modifier.weight(1f))
+        Title(t("Konnekt"), Modifier.weight(1f))
         TextButton(onClick = onDone) { Text(t("Done")) }
     }
-    if (state.enabled) {
-        if (state.phase == DevicePhase.READY) DeviceList(state, onPicked = onDone)
-        VolumeRow(state)
-        Linking(state)
-    } else {
-        Body(
-            t("Play music on another device that has Kultr open, and use this one as its remote control: skip, seek, change the volume and the queue from here. Turn it on here and on your other devices."),
+    OnOff(state)
+    Notice()
+    val code = typed
+    val visitCode = state.visitCode
+    when {
+        scanning -> ScanCode(
+            onType = {
+                scanning = false
+                if (graph.devices.typedCode.value == null) graph.devices.typedCode.value = ""
+            },
+            onCancel = {
+                scanning = false
+                graph.devices.typedCode.value = null
+            },
         )
-        Small(privacy())
-        Pill(t("Turn on"), accent = true, onClick = { center.setEnabled(true) })
+        code != null -> CodeEntry(state, code, onScan = { scanning = true }) { connected ->
+            graph.devices.typedCode.value = null
+            // Nothing else to do here for somebody who came to hear.
+            if (connected && graph.auth.active.value == null) onDone()
+        }
+        visitCode != null -> VisitCode(visitCode)
+        state.enabled -> {
+            VolumeRow(state)
+            MyDevices(state, onPicked = onDone)
+            SharedDevices(state, onScan = { scanning = true })
+        }
+        else -> {
+            Body(
+                t("Play music on another device that has Kultr open, and use this one as its remote control: skip, seek, change the volume and the queue from here. Turn it on here and on your other devices."),
+            )
+            Small(privacy())
+            EnterCode()
+        }
+    }
+}
+
+/** The switch, right in the player. */
+@Composable
+private fun OnOff(state: DevicesState) {
+    val center = KultrApp.graph.devices.center
+    val colors = Kultr.colors
+    val title = t("Konnekt")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Kultr.radii.lg))
+            .background(colors.sand)
+            .toggleable(state.enabled, role = Role.Switch, onValueChange = center::setEnabled)
+            .semantics { contentDescription = title }
+            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(if (state.enabled) t("Konnekt is on") else t("Konnekt is off"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = colors.ink)
+            if (state.enabled && state.visits.isNotEmpty()) Small(t("Turning it off disconnects shared devices."))
+        }
+        Switch(checked = state.enabled, onCheckedChange = null)
+    }
+}
+
+/** What there is to say meanwhile: the messages at the bottom of the screen are behind the sheet. */
+@Composable
+private fun Notice() {
+    var message by remember { mutableStateOf<UiMessage?>(null) }
+    LaunchedEffect(Unit) {
+        KultrApp.graph.messages.messages.collectLatest {
+            message = it
+            delay(if (it.long) 9_000 else 4_000)
+            message = null
+        }
+    }
+    message?.let {
+        val colors = Kultr.colors
+        Text(
+            it.text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = when (it.kind) {
+                MessageKind.ERROR -> colors.danger
+                MessageKind.WARNING -> colors.warning
+                else -> colors.ink
+            },
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
     }
 }
 
@@ -197,42 +285,26 @@ private fun Title(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun Body(text: String) {
+internal fun Body(text: String) {
     Text(text, style = MaterialTheme.typography.bodyLarge, color = Kultr.colors.ink2)
 }
 
 @Composable
-private fun Small(text: String) {
+internal fun Small(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = Kultr.colors.ink3)
 }
 
-/** The number to compare, or a code to type in. */
 @Composable
-private fun Big(text: String) {
-    SelectionContainer {
-        Text(
-            text,
-            fontSize = 30.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
-            color = Kultr.colors.ink,
-            textAlign = TextAlign.Center,
-            maxLines = 1,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        )
-    }
-}
-
-@Composable
-private fun DeviceList(state: DevicesState, onPicked: () -> Unit) {
+private fun MyDevices(state: DevicesState, onPicked: () -> Unit) {
     val graph = KultrApp.graph
-    val center = graph.devices.center
     val player by graph.player.state.collectAsStateWithLifecycle()
-    val away = state.known.filter { known -> state.devices.none { it.id == known.id } }
+    val mine = state.devices.filter { it.visit == null }
+    val away = if (state.phase == DevicePhase.READY) state.known.filter { known -> mine.none { it.id == known.id } } else emptyList()
     val picked by rememberUpdatedState(onPicked)
     val before = remember { state.controlling }
     LaunchedEffect(state.controlling) { if (state.controlling != null && state.controlling != before) picked() }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Heading(t("My devices"))
         DeviceRow(
             icon = Icons.Rounded.PhoneAndroid,
             name = state.name,
@@ -240,25 +312,72 @@ private fun DeviceList(state: DevicesState, onPicked: () -> Unit) {
             active = state.controlling == null,
             enabled = state.controlling != null && state.busy == null,
         ) {
-            center.playHere()
+            graph.devices.center.playHere()
             onPicked()
         }
-        state.devices.forEach { device ->
-            DeviceRow(
-                icon = iconFor(device.os),
-                name = device.name,
-                hint = hintFor(device),
-                active = state.controlling == device.id,
-                busy = state.busy == device.id,
-                enabled = state.busy == null && state.controlling != device.id,
-            ) { center.playOn(device.id) }
-        }
+        mine.forEach { Pick(it, state) }
         away.forEach { device -> DeviceRow(iconFor(device.os), device.name, t("Kultr isn’t open there"), enabled = false) {} }
-        if (state.devices.isEmpty() && away.isEmpty()) {
-            Spacer(Modifier.size(4.dp))
-            Body(t("No other device yet. Open Kultr on another device and turn on “Play on device” there too. It has to be allowed here once."))
+    }
+    Linking(state, alone = mine.isEmpty() && away.isEmpty())
+}
+
+/** Devices that aren't the person's own, connected with a code until one of the two ends it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SharedDevices(state: DevicesState, onScan: () -> Unit) {
+    val center = KultrApp.graph.devices.center
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Heading(t("Shared devices"))
+        state.visits.forEach { visit ->
+            val device = state.devices.firstOrNull { it.visit == visit.id }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (device != null) {
+                    Pick(device, state, Modifier.weight(1f))
+                } else {
+                    DeviceRow(
+                        icon = iconFor(visit.peer.os),
+                        name = visit.peer.name,
+                        hint = if (visit.asleep) t("Kultr isn’t open there right now") else t("Connecting…"),
+                        modifier = Modifier.weight(1f),
+                        enabled = false,
+                    ) {}
+                }
+                Disconnect(visit)
+            }
         }
     }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (state.visits.isEmpty()) {
+            Small(t("Play your music on somebody else’s device, or theirs on this one. One of you shows a code, the other scans it or types it in. It works on other networks too, and nobody needs the other’s login."))
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill(t("Show a code"), icon = Icons.Rounded.QrCode2, onClick = center::showVisitCode)
+            if (hasCamera()) Pill(t("Scan a code"), icon = Icons.Rounded.QrCodeScanner, onClick = onScan)
+            EnterCode()
+        }
+    }
+}
+
+/** The ✕ beside a shared device's name. */
+@Composable
+private fun Disconnect(visit: VisitShown) {
+    IconButton(onClick = { KultrApp.graph.devices.center.disconnect(visit.id) }) {
+        Icon(Icons.Rounded.Close, contentDescription = t("Disconnect %@", visit.peer.name), tint = Kultr.colors.ink2)
+    }
+}
+
+/** A device to pick: the music moves there, or this phone becomes its remote control. */
+@Composable
+private fun Pick(device: LinkedDevice, state: DevicesState, modifier: Modifier = Modifier) {
+    DeviceRow(
+        icon = iconFor(device.os),
+        name = device.name,
+        hint = hintFor(device),
+        modifier = modifier,
+        active = state.controlling == device.id,
+        busy = state.busy == device.id,
+        enabled = state.busy == null && state.controlling != device.id,
+    ) { KultrApp.graph.devices.center.playOn(device.id) }
 }
 
 private fun hintFor(device: LinkedDevice): String {
@@ -272,6 +391,7 @@ private fun DeviceRow(
     icon: ImageVector,
     name: String,
     hint: String,
+    modifier: Modifier = Modifier,
     active: Boolean = false,
     busy: Boolean = false,
     enabled: Boolean = true,
@@ -279,7 +399,7 @@ private fun DeviceRow(
 ) {
     val colors = Kultr.colors
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .alpha(if (enabled || active || busy) 1f else 0.5f)
             .clip(RoundedCornerShape(Kultr.radii.lg))
@@ -310,15 +430,15 @@ private fun DeviceRow(
     }
 }
 
-/** The controlled device's volume, or Kultr's own on this phone, which the other devices can change too. */
+/** The controlled device's volume, or this phone's own, which the other devices can change too. */
 @Composable
 private fun VolumeRow(state: DevicesState) {
     val graph = KultrApp.graph
     val colors = Kultr.colors
-    val own by graph.hub.volume.collectAsStateWithLifecycle()
+    val own by graph.volume.percent.collectAsStateWithLifecycle()
     // On a Cast receiver, or a device that can't change it, there is nothing to set.
     val shown = (if (state.controlling == null) own.takeIf { graph.player.own.volume != null } else state.volume) ?: return
-    val title = if (state.controlling == null) t("Kultr’s volume on this device") else t("Volume on %@", state.controlledName ?: t("The other device"))
+    val title = if (state.controlling == null) t("Volume on this device") else t("Volume on %@", state.controlledName ?: t("The other device"))
     Column {
         Row {
             Text(title, style = MaterialTheme.typography.bodyMedium, color = colors.ink, modifier = Modifier.weight(1f))
@@ -339,34 +459,29 @@ private fun VolumeRow(state: DevicesState) {
 
 // ---------------------------------------------------------------- linking --
 
-/** Where linking stands, and what can be done about it: used in the sheet and in Settings. */
+/** Where linking the person's own devices stands, and what can be done about it: used in the sheet and in Settings. */
 @Composable
-private fun Linking(state: DevicesState) {
+private fun Linking(state: DevicesState, alone: Boolean) {
     val center = KultrApp.graph.devices.center
     val local = KultrApp.graph.auth.active.collectAsStateWithLifecycle().value?.local == true
-    var typing by rememberSaveable { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
-    val linkable = state.phase == DevicePhase.READY || state.phase == DevicePhase.UNLINKED || state.phase == DevicePhase.ASKING
-    LaunchedEffect(linkable) { if (!linkable) typing = false }
-    // A code works while it is on the screen.
-    DisposableEffect(Unit) { onDispose { center.hideCode() } }
+    WhileShown(center::hideCode)
 
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        when {
-            typing -> CodeEntry(onDone = { typing = false })
-            state.phase == DevicePhase.OFF -> Small(t("Sign in to a server or choose a music folder first."))
-            state.phase == DevicePhase.CONNECTING -> Row(verticalAlignment = Alignment.CenterVertically) {
+        when (state.phase) {
+            DevicePhase.OFF -> Small(t("To link your own devices, sign in to a server or choose a music folder first."))
+            DevicePhase.CONNECTING -> Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(color = Kultr.colors.accent, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(10.dp))
                 Small(t("Connecting…"))
             }
-            state.phase == DevicePhase.OFFLINE -> Small(t("No connection to the other devices right now. Kultr keeps trying."))
-            state.phase == DevicePhase.CONFIRMING -> Small(t("One of your devices let this one in."))
-            state.phase == DevicePhase.DENIED -> {
+            DevicePhase.OFFLINE -> Small(t("No connection to the other devices right now. Kultr keeps trying."))
+            DevicePhase.CONFIRMING -> Small(t("One of your devices let this one in."))
+            DevicePhase.DENIED -> {
                 Small(t("This device was not allowed."))
                 Pill(t("Ask again"), onClick = { center.askAgain() })
             }
-            state.phase == DevicePhase.ASKING -> {
+            DevicePhase.ASKING -> {
                 val number = state.number
                 Body(
                     when {
@@ -377,10 +492,10 @@ private fun Linking(state: DevicesState) {
                     },
                 )
                 if (number != null) Big(ConnectCrypto.showNumber(number))
-                EnterCode { typing = true }
+                EnterCode()
                 if (!local) TextButton(onClick = { confirming = true }) { Text(t("I don’t have those devices any more"), color = Kultr.colors.ink2) }
             }
-            else -> Linked(state, local, onType = { typing = true })
+            DevicePhase.UNLINKED, DevicePhase.READY -> Linked(state, local, alone)
         }
     }
     if (confirming) {
@@ -395,56 +510,28 @@ private fun Linking(state: DevicesState) {
 }
 
 @Composable
-private fun EnterCode(onClick: () -> Unit) = Pill(t("Enter a code"), icon = Icons.Rounded.Keyboard, onClick = onClick)
+private fun EnterCode() = Pill(t("Enter a code"), icon = Icons.Rounded.Keyboard, onClick = { KultrApp.graph.devices.openCodeEntry() })
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Linked(state: DevicesState, local: Boolean, onType: () -> Unit) {
+private fun Linked(state: DevicesState, local: Boolean, alone: Boolean) {
     val center = KultrApp.graph.devices.center
     val code = state.code
     if (code != null) {
-        Body(t("On the other device, turn on “Play on device”, choose “Enter a code” and type this. It works for ten minutes, while this stays open."))
+        Body(t("On your other device, turn on Konnekt, choose “Enter a code” and type this. It links the two for good. It works for ten minutes, while this stays open."))
         Big(ConnectCrypto.showCode(code))
         Pill(t("Done"), onClick = { center.hideCode() })
         return
     }
-    Small(
-        if (local) {
-            t("Link your devices with a code: show one here and type it in on the other device.")
-        } else {
-            t("Devices signed in to the same Navidrome account find each other. Link any other device with a code.")
-        },
-    )
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Pill(t("Show a code"), icon = Icons.Rounded.Link, onClick = { center.showCode() })
-        EnterCode(onType)
+    if (alone) {
+        Small(
+            if (local) {
+                t("No other device yet. Turn on Konnekt on your other devices too, and link them with a code.")
+            } else {
+                t("No other device yet. Turn on Konnekt on your other devices too: those signed in to the same Navidrome account find each other. Any other one is linked with a code.")
+            },
+        )
     }
-}
-
-@Composable
-private fun CodeEntry(onDone: () -> Unit) {
-    var typed by rememberSaveable { mutableStateOf("") }
-    val code = ConnectCrypto.readCode(typed)
-    fun link() {
-        code ?: return
-        onDone()
-        KultrApp.graph.devices.center.enterCode(code)
-    }
-    Body(t("Type the code the other device shows under “Play on device”."))
-    OutlinedTextField(
-        value = typed,
-        onValueChange = { typed = it },
-        placeholder = { Text("XXXX-XXXX-XXXX", fontFamily = FontFamily.Monospace) },
-        singleLine = true,
-        textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
-        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { link() }),
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Pill(t("Cancel"), onClick = onDone)
-        Pill(t("Link"), accent = true, enabled = code != null, onClick = ::link)
-    }
+    Pill(t("Link a device of yours"), icon = Icons.Rounded.Link, onClick = { center.showCode() })
 }
 
 // ------------------------------------------------------------- letting in --
@@ -456,7 +543,7 @@ private fun AllowDevice(request: JoinRequest) {
     val center = KultrApp.graph.devices.center
     Title(t("Allow this device?"))
     Body(
-        t("“%@” wants to be linked for “Play on device”. Your devices can then see what the others play and control them. Allow it only if it is yours and shows this number:", request.name),
+        t("“%@” wants to be linked for Konnekt. Your devices can then see what the others play and control them. Allow it only if it is yours and shows this number:", request.name),
     )
     Big(ConnectCrypto.showNumber(request.number))
     FlowRow(
@@ -475,7 +562,7 @@ private fun AllowDevice(request: JoinRequest) {
 private fun ConfirmLink(number: String) {
     val center = KultrApp.graph.devices.center
     Title(t("Did you just allow this device?"))
-    Body(t("A device let this one in for “Play on device”. Say yes only if you pressed “Allow” there yourself, and it showed this number:"))
+    Body(t("A device let this one in for Konnekt. Say yes only if you pressed “Allow” there yourself, and it showed this number:"))
     Big(ConnectCrypto.showNumber(number))
     FlowRow(
         Modifier.fillMaxWidth(),
@@ -489,14 +576,14 @@ private fun ConfirmLink(number: String) {
 
 // --------------------------------------------------------------- settings --
 
-/** Settings → Play on device. */
+/** Settings → Konnekt. */
 @Composable
 fun DevicesSettings() {
     val center = KultrApp.graph.devices.center
     val state = rememberDevices()
     var removing by remember { mutableStateOf<KnownDevice?>(null) }
     SettingRow(
-        t("Play on device"),
+        t("Konnekt"),
         hint = t("Play music on another device that has Kultr open, or let other devices control this one."),
         onClick = { center.setEnabled(!state.enabled) },
     ) { Switch(checked = state.enabled, onCheckedChange = { center.setEnabled(it) }) }
@@ -512,8 +599,23 @@ fun DevicesSettings() {
                     }
                 }
             }
-            Heading(t("Link a device"))
-            Linking(state)
+            Linking(state, alone = state.known.isEmpty())
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Heading(t("Shared devices"))
+                Small(t("Somebody else’s devices, connected with a code until one of you disconnects."))
+                state.visits.forEach { visit ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(iconFor(visit.peer.os), contentDescription = null, tint = Kultr.colors.accent)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(visit.peer.name, style = MaterialTheme.typography.bodyLarge, color = Kultr.colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Small(if (visit.here) t("Connected") else t("Kultr isn’t open there right now"))
+                        }
+                        Disconnect(visit)
+                    }
+                }
+                Pill(t("Open Konnekt"), icon = Icons.Rounded.Devices, onClick = { KultrApp.graph.devices.sheetOpen.value = true })
+            }
             Small(
                 t("Your other devices reach this phone while Kultr is open or playing, and for about ten minutes after a pause. Music that plays on another device has no controls on the lock screen."),
             )

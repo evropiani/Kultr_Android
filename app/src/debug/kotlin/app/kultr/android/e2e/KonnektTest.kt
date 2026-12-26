@@ -25,26 +25,38 @@ import app.kultr.android.ui.player.DevicesSettings
 import app.kultr.android.ui.theme.DEFAULT_ACCENT
 import app.kultr.android.ui.theme.Kultr
 import app.kultr.android.ui.theme.KultrTheme
+import app.kultr.core.connect.ConnectCrypto
 import app.kultr.core.connect.DevicePhase
 import app.kultr.core.connect.Playing
 import app.kultr.core.sync.SyncMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 /**
- * Play on device, both ways, with the pretend laptop in .github/e2e/peer.mjs:
- * lets it in, is controlled by it, then controls it and takes the music back.
- * The laptop checks what it hears; this checks the phone. Started with adb by
- * .github/e2e/run.sh, which it talks to through files named kultr-ready-….
+ * Konnekt between the person's own devices, both ways, with the pretend laptop
+ * in .github/e2e/peer.mjs: lets it in, is controlled by it, then controls it
+ * and takes the music back. The laptop checks what it hears; this checks the
+ * phone. Started with adb by .github/e2e/run.sh, which it talks to through
+ * files named kultr-ready-….
+ *
+ * With shared devices it is .github/e2e/visit.mjs that checks both sides, and
+ * this only does what it is told: see [obey].
  */
-class PlayOnDeviceTest : BroadcastReceiver() {
+class KonnektTest : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val server = intent.getStringExtra("server")
+        val order = intent.getStringExtra("do")
         val graph = KultrApp.graph
         val waiting = goAsync()
         graph.scope.launch {
-            if (server != null) {
+            if (order != null) {
+                val answer = runCatching { obey(order, intent.getStringExtra("with").orEmpty()) }.exceptionOrNull()?.stackTraceToString()
+                mark("answer-${intent.getStringExtra("n")}", answer ?: look())
+                waiting.finish()
+            } else if (server != null) {
                 graph.app.registerActivityLifecycleCallbacks(Screens)
                 // Signed in before the first screen, so there is no welcome.
                 graph.app.getSharedPreferences("kultr.ui", Context.MODE_PRIVATE).edit { putBoolean("welcomed", true) }
@@ -71,6 +83,49 @@ class PlayOnDeviceTest : BroadcastReceiver() {
     private fun mark(name: String, note: String) {
         Log.i("KultrTest", "$name: $note")
         file(name).writeText(note)
+    }
+
+    /** One order from visit.mjs. */
+    private suspend fun obey(order: String, with: String) {
+        val graph = KultrApp.graph
+        val center = graph.devices.center
+        when (order) {
+            "look" -> Unit
+            "enter" -> center.enter(ConnectCrypto.readCode(with)!!)
+            "code" -> center.showVisitCode()
+            "off" -> center.setEnabled(false)
+            "sheet" -> graph.devices.sheetOpen.value = with == "open"
+            "pick" -> center.playOn(graph.devices.state.value.visits.single().id)
+            "here" -> center.playHere()
+            "disconnect" -> center.disconnect(graph.devices.state.value.visits.single().id)
+            "volume" -> center.setVolume(with.toInt())
+            "play" -> graph.player.play(graph.library.songsOfAlbumNow(with), 0)
+            "next" -> graph.player.next()
+            "toggle" -> graph.player.toggle()
+            "signout" -> graph.auth.signOut()
+            else -> error("No such order: $order")
+        }
+    }
+
+    /** What the phone does right now, for visit.mjs. */
+    private fun look(): String {
+        val graph = KultrApp.graph
+        val devices = graph.devices.state.value
+        val player = graph.player.state.value
+        val own = graph.player.own.picture
+        return JSONObject()
+            .put("on", devices.enabled)
+            .put("typed", graph.devices.typedCode.value)
+            .put("code", devices.visitCode?.let(ConnectCrypto::showCode))
+            .put("visits", JSONArray(devices.visits.map { JSONObject().put("name", it.peer.name).put("here", it.here).put("serving", it.serving) }))
+            .put("controlling", devices.controlling)
+            .put("volume", devices.volume)
+            .put("phone", graph.volume.percent.value)
+            .put("title", player.current?.title)
+            .put("playing", player.isPlaying)
+            .put("at", graph.player.positionMs())
+            .put("own", JSONObject().put("playing", own.playing.name).put("id", own.queue.getOrNull(own.index)?.song?.id))
+            .toString()
     }
 
     /** Stays on this screen until the script has its picture and takes the marker away. */
@@ -100,7 +155,7 @@ class PlayOnDeviceTest : BroadcastReceiver() {
         if (!wait(20) { state().devices.any { it.id == laptop } }) return "the laptop didn't come in"
 
         // Being controlled: the laptop turns the volume down, and up again when it is done.
-        if (!wait(120) { graph.hub.volume.value == 40 } || !wait(60) { graph.hub.volume.value == 100 }) return "the laptop didn't finish"
+        if (!wait(120) { graph.volume.percent.value == 40 } || !wait(60) { graph.volume.percent.value == 100 }) return "the laptop didn't finish"
         if (own().playing != Playing.PLAYING || own().queue.size != 5) return "not playing what the laptop asked for: ${own().playing}, ${own().queue.size}"
 
         // Controlling.
@@ -175,7 +230,7 @@ class PlayOnDeviceTest : BroadcastReceiver() {
     }
 }
 
-/** Settings → Play on device on its own, for a picture. */
+/** Settings → Konnekt on its own, for a picture. */
 class DevicesSettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

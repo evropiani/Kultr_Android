@@ -233,7 +233,7 @@ class AppActions(
     /** Something dragged onto the drop zone: resolve it to tracks and do what the target says. */
     fun drop(payload: DragPayload, action: DropAction) = scope.launch {
         val songs = try {
-            payload.resolve().filter { !it.isRadio }
+            payload.resolve().filter { !it.isForeign }
         } catch (err: Exception) {
             if (err is kotlinx.coroutines.CancellationException) throw err
             messages.error(t("Could not load “%@”: %@", payload.label, app.kultr.core.api.describeError(err)))

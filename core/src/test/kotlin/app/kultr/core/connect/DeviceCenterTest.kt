@@ -5,11 +5,13 @@ import app.kultr.core.api.Song
 import app.kultr.core.api.SubsonicClient
 import app.kultr.core.engine.RepeatMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.runInterruptible
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,6 +22,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
+import kotlinx.serialization.json.addJsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -28,9 +31,15 @@ import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.Buffer
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -53,6 +62,14 @@ private class PretendServers : Dispatcher() {
     /** Everything the messenger saw, which has to be sealed. */
     val passed = ArrayList<String>()
 
+    /** Share links, with the songs in them. */
+    val shares = ConcurrentHashMap<String, List<String>>()
+    private var shareCount = 0
+
+    /** False on a server whose owner switched share links off. */
+    @Volatile
+    var shareable = true
+
     /** While on, messages wait here instead of being passed on. */
     private var held: ArrayList<() -> Unit>? = null
 
@@ -63,7 +80,35 @@ private class PretendServers : Dispatcher() {
 
     override fun dispatch(request: RecordedRequest): MockResponse {
         val room = request.url.encodedPath.substringAfter("/v1/room/", "")
-        return if (room.isNotEmpty()) MockResponse.Builder().webSocketUpgrade(listener(room)).build() else navidrome(request)
+        return when {
+            room.isNotEmpty() -> MockResponse.Builder().webSocketUpgrade(listener(room)).build()
+            "/share/" in request.url.encodedPath -> shared(request)
+            else -> navidrome(request)
+        }
+    }
+
+    /** What Navidrome shows to anyone: a share as a playlist, and its songs. */
+    private fun shared(request: RecordedRequest): MockResponse {
+        val path = request.url.encodedPath.substringAfter("/share/").split('/')
+        val gone = MockResponse.Builder().code(404).build()
+        if (path[0] != "s") {
+            val base = request.url.newBuilder().encodedPath("/share/s").build()
+            val lines = shares[path[0]]?.joinToString("\n") { "#EXTINF:200,Artist - $it\n$base/${token(path[0], it)}" } ?: return gone
+            return MockResponse.Builder().body("#EXTM3U\n$lines\n").build()
+        }
+        val (share, _, id) = path[1].split('.')
+        val song = String(ConnectCrypto.bytes(id)!!)
+        return if (song in shares[share].orEmpty()) file(song, request) else gone
+    }
+
+    private fun token(share: String, song: String) =
+        "$share.${ConnectCrypto.base64url("""{"id":"$song"}""".toByteArray())}.${ConnectCrypto.base64url(song.toByteArray())}"
+
+    private fun file(song: String, request: RecordedRequest): MockResponse {
+        val bytes = musicOf(song)
+        val from = request.headers["Range"]?.substringAfter("bytes=")?.substringBefore('-')?.toInt() ?: 0
+        return MockResponse.Builder().code(if (request.headers["Range"] != null) 206 else 200).setHeader("Content-Type", "audio/mpeg")
+            .body(Buffer().write(bytes, from, bytes.size - from)).build()
     }
 
     private fun listener(room: String) = object : WebSocketListener() {
@@ -118,18 +163,90 @@ private class PretendServers : Dispatcher() {
             }
             "updatePlaylist" -> param("playlistId")!!.let { id -> playlists[id] = JsonObject(playlists.getValue(id) + ("comment" to JsonPrimitive(param("comment")))) }
             "deletePlaylist" -> playlists.remove(param("id"))
+            "createShare" -> if (shareable) {
+                val id = "share${++shareCount}"
+                shares[id] = request.url.queryParameterValues("id").filterNotNull()
+                more = buildJsonObject { putJsonObject("shares") { putJsonArray("share") { addJsonObject { put("id", id); put("url", "http://localhost/share/$id") } } } }
+            } else {
+                return MockResponse.Builder().code(501).build()
+            }
+            "deleteShare" -> shares.remove(param("id"))
+            "stream" -> return file(param("id")!!, request)
         }
         val body = JsonObject(buildJsonObject { put("status", "ok"); put("version", "1.16.1") } + more)
         MockResponse.Builder().body(buildJsonObject { put("subsonic-response", body) }.toString()).build()
     }
 }
 
+/** What is in a song's file: enough for a few hundred pieces, and different everywhere. */
+private fun musicOf(song: String) = ByteArray(3_000_000) { (it * 31 + it / 256 + song.hashCode()).toByte() }
+
+/** WebRTC without a network: an offer finds its answer by its number. */
+private class PretendDirect : DirectConnections {
+    /** While off, the two find no way to each other. */
+    @Volatile
+    var works = true
+    private val offers = ConcurrentHashMap<String, End>()
+    private val threads = Executors.newSingleThreadExecutor { Thread(it).apply { isDaemon = true } }
+
+    /** All that went over it, and connections made. */
+    val sent = java.util.concurrent.atomic.AtomicLong()
+    val made = java.util.concurrent.atomic.AtomicInteger()
+
+    inner class End(val events: DirectEvents, val name: String) : DirectConnection {
+        @Volatile
+        var other: End? = null
+        override val isOpen get() = other != null
+        override val waiting = 0L
+        override suspend fun describe() = name
+        private fun on(end: End?, what: (DirectEvents) -> Unit) {
+            if (end != null) threads.execute { what(end.events) }
+        }
+
+        override fun answered(answer: String) {
+            val there = offers.remove(answer) ?: return
+            if (!works) return
+            made.incrementAndGet()
+            other = there
+            there.other = this
+            on(this) { it.onOpen() }
+            on(there) { it.onOpen() }
+        }
+
+        override fun send(text: String) = on(other) { it.onText(text) }
+        override fun send(bytes: ByteArray) {
+            sent.addAndGet(bytes.size.toLong())
+            on(other) { it.onBytes(bytes) }
+        }
+
+        override fun close() {
+            val there = other
+            other = null
+            there?.other = null
+            on(there) { it.onClosed() }
+        }
+    }
+
+    override fun offer(events: DirectEvents): DirectConnection = End(events, "offer")
+    override fun answer(offer: String, events: DirectEvents): DirectConnection =
+        "answer ${ConnectCrypto.newSession()}".let { name -> End(events, name).also { offers[name] = it } }
+}
+
 /** A Kultr without a screen or a sound: a player that only keeps the books, and what the person was told. */
-private class TestDevice(name: String, val songs: List<Song>, account: Boolean, server: String, messenger: String, scope: CoroutineScope) : DevicesHost {
+private class TestDevice(
+    name: String, val songs: List<Song>, account: Boolean, server: String, messenger: String, scope: CoroutineScope,
+    override val folder: File, override val direct: DirectConnections?, signedIn: Boolean = true,
+) : DevicesHost {
     override val http = client
     override val os = "android"
     override val defaultName = name
-    override val library = LinkedLibrary(name, !account, if (account) SubsonicClient(Credentials(server, "demo", "demo"), http) else null)
+    override val library = if (signedIn) LinkedLibrary(name, !account, if (account) SubsonicClient(Credentials(server, "demo", "demo"), http) else null) else null
+    override val formats = listOf("mp3", "flac")
+    override val streamLimit = 0
+
+    /** Without an account, the songs are files here. */
+    override suspend fun fileOf(song: Song) = if (library?.local == true) musicOf(song.id).let { SongSource(it.size.toLong(), "audio/mpeg") { from -> ByteArrayInputStream(it, from.toInt(), it.size) } } else null
+    override suspend fun smallCover(song: Song, side: Int) = if (song.id == "s3") null else "cover of ${song.album}".toByteArray()
     val told = ArrayList<String>()
     var screen: PlayerPicture? = null
     var buttons: RemotePlayer? = null
@@ -163,6 +280,14 @@ private class TestDevice(name: String, val songs: List<Song>, account: Boolean, 
         override fun clearUpcoming() = change { it.copy(queue = it.queue.take(it.index + 1)) }
         override fun cycleShuffle() = change { it.copy(shuffle = !it.shuffle) }
         override fun cycleRepeat() = change { it.copy(repeat = RepeatMode.entries[(it.repeat.ordinal + 1) % 3]) }
+        override fun dropVisit(visit: String) {
+            val queue = picture.queue.filter { it.song.kultrVisit?.visit != visit }
+            if (queue.size == picture.queue.size) return
+            val stops = picture.current?.kultrVisit?.visit == visit
+            val before = picture.queue.take(picture.index).count { it in queue }
+            change(if (stops) 0 else positionMs) { it.copy(queue = queue, index = before.coerceAtMost(queue.size - 1), playing = if (stops) Playing.PAUSED else it.playing) }
+        }
+
         override fun add(songs: List<Song>, next: Boolean) =
             change { it.copy(queue = it.queue.toMutableList().apply { addAll(if (next) it.index + 1 else size, songs.map(::QueuedSong)) }) }
 
@@ -210,12 +335,16 @@ private class TestDevice(name: String, val songs: List<Song>, account: Boolean, 
     }
 }
 
-/** Play on device from one end to the other, with real connections between the devices. */
+/** Konnekt from one end to the other, with real connections between the devices. */
 class DeviceCenterTest {
     private val servers = PretendServers()
     private val web = MockWebServer().apply { dispatcher = servers }
     private val thread = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val scope = CoroutineScope(thread + Job())
+    private val direct = PretendDirect()
+
+    @get:Rule
+    val folders = TemporaryFolder()
 
     @Before
     fun start() = web.start()
@@ -229,8 +358,8 @@ class DeviceCenterTest {
 
     private val songs = (1..12).map { Song("s$it", title = "Song $it", artist = "Artist", album = "Album ${(it + 5) / 6}", duration = 200) }
 
-    private fun device(name: String, account: Boolean = true, library: List<Song> = songs) = TestDevice(
-        name, library, account, "http://127.0.0.1:${web.port}", "ws://127.0.0.1:${web.port}", scope,
+    private fun device(name: String, account: Boolean = true, library: List<Song> = songs, signedIn: Boolean = true) = TestDevice(
+        name, library, account, "http://127.0.0.1:${web.port}", "ws://127.0.0.1:${web.port}", scope, folders.newFolder(), direct, signedIn,
     )
 
     /** Everything about the devices happens on their one thread, the looking too. */
@@ -274,7 +403,7 @@ class DeviceCenterTest {
         val laptop = device("Laptop")
         link(phone, laptop)
         assertEquals(1, servers.playlists.size)
-        assertTrue(phone.library.client!!.getPlaylists().isEmpty(), "the link isn't among the playlists")
+        assertTrue(phone.library!!.client!!.getPlaylists().isEmpty(), "the link isn't among the playlists")
 
         // The music moves over, with its queue and place.
         phone.player.takeOver(songs.take(6).map(::QueuedSong), 1, 20_000, true, "Album 1", RepeatMode.ALL)
@@ -447,7 +576,7 @@ class DeviceCenterTest {
         phone.center.setEnabled(true)
         until("ready") { phone.state.phase == DevicePhase.READY && servers.playlists.isNotEmpty() }
         // Anyone signed in to the account can read this.
-        val link = phone.library.client!!.findLinks().first()
+        val link = phone.library!!.client!!.findLinks().first()
         val lock = ConnectLock.link(link.room, link.key)
         var opened = false
         val checks = ArrayList<ConnectMessage>()
@@ -501,7 +630,7 @@ class DeviceCenterTest {
         phone.center.showCode()
         val code = phone.state.code!!
         delay(1_500)
-        laptop.center.enterCode(code)
+        laptop.center.enter(ConnectCrypto.readCode(code)!!)
         until("asked") { phone.state.requests.isNotEmpty() }
         phone.center.answer(phone.state.requests.single().q, allow = true)
         // The code was typed in here a moment ago: no need to ask back.
@@ -519,6 +648,216 @@ class DeviceCenterTest {
         until("nothing it has") { laptop.told.any { "doesn’t have this music" in it } }
     }
 
+    /** One shows a code, the other types it in. */
+    private suspend fun visit(host: TestDevice, guest: TestDevice): String {
+        host.center.showVisitCode()
+        val typed = ConnectCrypto.readCode(ConnectCrypto.showCode(host.state.visitCode!!))!!
+        assertEquals(CodeKind.VISIT, typed.kind)
+        delay(1_000)
+        guest.center.enter(typed)
+        until("connected") { host.state.visits.any { it.here } && guest.state.visits.any { it.here } && !guest.state.knocking }
+        assertEquals(null, host.state.visitCode)
+        val id = guest.state.visits.last().id
+        until("both listed") { listOf(host, guest).all { device -> device.state.devices.any { it.visit == id && it.id == id } } }
+        return id
+    }
+
+    /** All of a song, as the player would take it: by address, or piece by piece. */
+    private suspend fun hear(device: TestDevice, song: Song, address: Boolean): ByteArray {
+        val from = device.center.visitorSong(song)!!
+        return runInterruptible(Dispatchers.IO) {
+            val url = from.address()
+            assertEquals(address, url != null, "played from an address")
+            if (url != null) {
+                TestDevice.client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { it.body.bytes() }
+            } else {
+                val all = ByteArray(from.open().toInt())
+                var at = 0
+                while (at < all.size) at += from.read(at.toLong(), all, at, minOf(65_536, all.size - at))
+                all
+            }
+        }
+    }
+
+    @Test
+    fun aVisitorPlaysItsMusicHereAndGoes() = run {
+        // A phone with an account, and somebody's tablet that isn't signed in to anything.
+        val phone = device("Phone")
+        val tablet = device("Tablet", signedIn = false, library = emptyList())
+        val id = visit(host = tablet, guest = phone)
+        assertTrue(phone.told.any { "Connected with Tablet" in it } && tablet.told.any { "Connected with Phone" in it })
+
+        phone.player.takeOver(songs.take(6).map(::QueuedSong), 1, 20_000, true, "Album 1", RepeatMode.ALL)
+        phone.center.playOn(id)
+        until("it plays there") { tablet.player.picture.playing == Playing.PLAYING }
+        val there = tablet.player.picture
+        assertEquals(songs.take(6).map { "konnekt:$id:${it.id}" }, there.queue.map { it.song.id })
+        assertEquals("Song 2" to "Album 1", there.current?.title to there.current?.album)
+        assertEquals(1, servers.shares.size)
+        assertTrue(musicOf("s2").contentEquals(hear(tablet, there.current!!, address = true)))
+        assertEquals(0, direct.made.get())
+        until("the phone shows its own songs") { phone.ids() == songs.take(6).map { it.id } && phone.screen?.playing == Playing.PLAYING }
+        // Covers, one for each album; and none is none.
+        assertEquals("cover of Album 1", tablet.center.cover(id, Visiting.coverOf(there.current!!.coverArt)!!.second)?.let(::String))
+        assertEquals(null, tablet.center.cover(id, "s3"))
+        assertEquals(null, tablet.center.cover(id, "never heard of"))
+
+        // Its buttons, the volume among them.
+        val buttons = phone.buttons!!
+        buttons.next()
+        until("next") { tablet.player.picture.index == 2 && phone.screen?.index == 2 }
+        phone.center.setVolume(35)
+        until("volume") { tablet.player.volume == 35 }
+        buttons.move(5, 3)
+        buttons.remove(4)
+        until("the queue follows") { phone.ids() == listOf("s1", "s2", "s3", "s6", "s4") }
+        buttons.add(listOf(songs[8]), next = true)
+        until("one more") { phone.ids() == listOf("s1", "s2", "s3", "s9", "s6", "s4") }
+
+        // Back to the phone, then over again, and the end: nothing is left of it.
+        phone.center.playHere()
+        until("it plays here") { phone.player.picture.playing == Playing.PLAYING && phone.player.picture.current?.id == "s3" }
+        phone.center.playOn(id)
+        until("and there again") { tablet.player.picture.playing == Playing.PLAYING && phone.state.controlling == id }
+        tablet.center.disconnect(id)
+        until("over for both") { phone.state.visits.isEmpty() && phone.state.devices.isEmpty() && phone.state.controlling == null }
+        assertTrue(tablet.state.visits.isEmpty() && tablet.player.picture.queue.isEmpty())
+        assertTrue(phone.told.any { "Tablet disconnected" in it })
+        assertEquals(null, phone.screen)
+        until("the share links are gone") { servers.shares.isEmpty() }
+        assertEquals(null, tablet.center.visitorSong(there.current!!))
+        assertTrue(servers.passed.none { "Song" in it || "demo" in it || "share" in it }, "the messenger only sees sealed messages")
+    }
+
+    @Test
+    fun withoutAnAddressTheMusicGoesStraight() = run {
+        servers.shareable = false
+        val phone = device("Phone")
+        val tablet = device("Tablet", signedIn = false, library = emptyList())
+        val id = visit(host = phone, guest = tablet)
+        phone.player.start(songs.take(4), 0, "")
+        phone.center.playOn(id)
+        until("it plays there") { tablet.player.picture.playing == Playing.PLAYING }
+        assertTrue(musicOf("s1").contentEquals(hear(tablet, tablet.player.picture.current!!, address = false)))
+        assertTrue(musicOf("s2").contentEquals(hear(tablet, tablet.player.picture.queue[1].song, address = false)))
+        assertEquals(1, direct.made.get(), "one connection for all of it")
+        // Somewhere in the middle, without all that comes before.
+        val before = direct.sent.get()
+        val late = tablet.center.visitorSong(tablet.player.picture.queue[2].song)!!
+        val part = ByteArray(1_000)
+        runInterruptible(Dispatchers.IO) { assertTrue(late.read(2_900_000, part, 0, 1_000) > 0) }
+        assertEquals(musicOf("s3")[2_900_000], part[0])
+        assertTrue(direct.sent.get() - before < 2_000_000, "only what is needed")
+    }
+
+    @Test
+    fun aFolderOnThePhonePlaysThereToo() = run {
+        // No server at all: files on the device, and a guest that is signed in somewhere else.
+        val phone = device("Phone", account = false, library = songs.take(3).map { it.copy(id = "file-${it.id}") })
+        val laptop = device("Laptop")
+        val id = visit(host = phone, guest = laptop)
+        phone.player.start(phone.songs, 2, "")
+        phone.center.playOn(id)
+        until("it plays there") { laptop.player.picture.playing == Playing.PLAYING && phone.state.controlling == id }
+        assertTrue(musicOf("file-s3").contentEquals(hear(laptop, laptop.player.picture.current!!, address = false)))
+        assertTrue(servers.shares.isEmpty())
+
+        // From the laptop: the phone's music goes back to it, and the laptop's own comes after.
+        laptop.center.playOn(id)
+        until("back on the phone") { phone.player.picture.playing == Playing.PLAYING && phone.state.controlling == null && laptop.state.controlling == id }
+        assertEquals("file-s3", phone.player.picture.current?.id, "its own songs are its own again")
+        laptop.buttons!!.start(songs.drop(3).take(2), 0, "")
+        until("the laptop's music") { phone.player.picture.current?.id == "konnekt:$id:s4" }
+        assertTrue(musicOf("s4").contentEquals(hear(phone, phone.player.picture.current!!, address = true)))
+
+        // The phone is asked for its music from the other end: it sends it over.
+        phone.player.start(phone.songs, 1, "")
+        until("the laptop shows it") { laptop.screen?.current?.id == "konnekt:$id:file-s2" }
+        laptop.center.playHere()
+        until("it plays on the laptop") { laptop.player.picture.playing == Playing.PLAYING && phone.state.controlling == id }
+        assertEquals("konnekt:$id:file-s2", laptop.player.picture.current?.id)
+        assertEquals(Playing.PAUSED, phone.player.picture.playing)
+    }
+
+    @Test
+    fun withNoWayAtAllItSaysSo() = run {
+        servers.shareable = false
+        direct.works = false
+        val phone = device("Phone")
+        val tablet = device("Tablet")
+        val id = visit(host = phone, guest = tablet)
+        tablet.player.start(songs.take(2), 0, "")
+        phone.player.start(songs.drop(6), 0, "")
+        phone.center.playOn(id)
+        repeat(3) { delay(5_000) }
+        until("told") { phone.told.any { "can’t get to Tablet" in it } }
+        assertEquals("s1", tablet.player.picture.current?.id, "what played there plays on")
+        assertEquals(Playing.PLAYING, phone.player.picture.playing)
+        assertEquals(null, phone.state.controlling)
+    }
+
+    @Test
+    fun visitsAndLinkedDevicesSideBySide() = run {
+        val phone = device("Phone")
+        val laptop = device("Laptop")
+        link(phone, laptop)
+        val tablet = device("Tablet", signedIn = false, library = emptyList())
+        val id = visit(host = tablet, guest = phone)
+        assertEquals(2, phone.state.devices.size)
+        assertEquals(listOf(null), laptop.state.devices.map { it.visit }, "the laptop has nothing to do with it")
+        assertEquals(1, tablet.state.devices.size)
+
+        // The tablet's code was for one device.
+        phone.player.start(songs.take(3), 0, "")
+        phone.center.playOn(id)
+        until("the tablet plays") { phone.state.controlling == id }
+        // The person's own group starts over, which the visit doesn't notice.
+        phone.center.lookAround()
+        laptop.center.playOn(phone.center.id)
+        delay(300)
+        phone.center.removeDevice(laptop.center.id)
+        until("without the laptop") { !laptop.state.enabled && phone.state.phase == DevicePhase.READY }
+        assertEquals(id, phone.state.devices.single().id)
+        assertEquals(1, phone.state.visits.size)
+
+        // Asleep for a while, and still there afterwards.
+        tablet.center.sleep()
+        until("away") { phone.state.devices.isEmpty() }
+        assertEquals(1, phone.state.visits.size)
+        assertTrue(phone.state.visits.single().let { !it.here && it.asleep })
+        tablet.center.wake()
+        until("back") { phone.state.visits.single().here && tablet.state.visits.single().here }
+
+        // The switch ends them all.
+        phone.center.setEnabled(false)
+        until("over") { tablet.state.visits.isEmpty() && phone.state.visits.isEmpty() }
+        assertTrue(tablet.state.enabled)
+    }
+
+    @Test
+    fun aWrongCodeAndASecondGuest() = run {
+        val phone = device("Phone", signedIn = false, library = emptyList())
+        val tablet = device("Tablet")
+        phone.center.showVisitCode()
+        val code = phone.state.visitCode!!
+        visitWith(phone, tablet, code)
+        // The same code again, on another device.
+        val other = device("Somebody")
+        other.center.enter(TypedCode(CodeKind.VISIT, code))
+        until("it knocks") { other.state.knocking }
+        delay(DeviceCenter.ANSWER_MS)
+        assertTrue(other.state.visits.isEmpty())
+        repeat(4) { delay(4_500) }
+        until("nobody") { !other.state.knocking && other.told.any { "No device answered" in it } }
+        assertEquals(1, phone.state.visits.size)
+    }
+
+    private suspend fun visitWith(host: TestDevice, guest: TestDevice, code: String) {
+        delay(1_000)
+        guest.center.enter(TypedCode(CodeKind.VISIT, code))
+        until("connected") { host.state.visits.any { it.here } && guest.state.visits.any { it.here } }
+    }
+
     /**
      * Against another implementation: with KULTR_PEER set to the pretend
      * Navidrome's address and KULTR_PEER_MESSENGER to a messenger, plays the
@@ -528,7 +867,7 @@ class DeviceCenterTest {
     fun withAnotherImplementation() = run {
         val server = System.getenv("KULTR_PEER")
         assumeTrue(server != null)
-        val phone = TestDevice("Phone", songs.map { it.copy(title = PEER_TITLES[songs.indexOf(it)]) }, true, server, System.getenv("KULTR_PEER_MESSENGER"), scope)
+        val phone = TestDevice("Phone", songs.map { it.copy(title = PEER_TITLES[songs.indexOf(it)]) }, true, server, System.getenv("KULTR_PEER_MESSENGER"), scope, folders.newFolder(), direct)
         phone.center.setEnabled(true)
         until("asked") { phone.state.requests.isNotEmpty() }
         val laptop = phone.state.requests.single().id

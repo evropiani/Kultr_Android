@@ -105,7 +105,7 @@ class AnalysisManager(private val graph: AppGraph) {
 
     /** Cached analysis, or analyse now. Concurrent requests for one track share the work. */
     suspend fun getOrAnalyse(song: Song, force: Boolean = false): TrackAnalysis? {
-        if (song.isRadio) return null
+        if (song.isForeign) return null
         if (!force) cached(song.id)?.let { return it }
         val (deferred, owner) = lock.withLock {
             val existing = inFlight[song.id]
@@ -133,7 +133,7 @@ class AnalysisManager(private val graph: AppGraph) {
     /** Warm the cache for a track that is about to play. Fire and forget. */
     fun analyseAhead(song: Song) {
         val s = graph.settings.current
-        if (!s.injektEnabled || !s.injektAnalyseAhead || song.isRadio) return
+        if (!s.injektEnabled || !s.injektAnalyseAhead || song.isForeign) return
         graph.scope.launch { runCatching { getOrAnalyse(song) } }
     }
 

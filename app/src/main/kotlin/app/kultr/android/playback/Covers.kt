@@ -11,12 +11,14 @@ import androidx.core.content.edit
 import androidx.core.net.toFile
 import app.kultr.android.KultrApp
 import app.kultr.android.data.LocalLibrary
+import app.kultr.core.connect.Visiting
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.io.FileNotFoundException
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -87,6 +89,7 @@ class CoverProvider : ContentProvider() {
         val (coverId, size) = Covers.read(context, uri) ?: throw FileNotFoundException("Not a cover")
         if (mode != "r") throw FileNotFoundException("Covers can only be read")
         if (coverId.startsWith("file:")) return ParcelFileDescriptor.open(Uri.parse(coverId).toFile(), ParcelFileDescriptor.MODE_READ_ONLY)
+        Visiting.coverOf(coverId)?.let { (visit, song) -> return fromVisitor(context, visit, song) ?: throw FileNotFoundException("No cover") }
         val url = LocalLibrary.artwork(coverId, size, KultrApp.graph.auth.client.value) ?: throw FileNotFoundException("Signed out")
         return fromServer(context, url) ?: throw FileNotFoundException("No cover")
     }
@@ -107,6 +110,19 @@ class CoverProvider : ContentProvider() {
             .build()
         val loaded = runBlocking { withTimeoutOrNull(WAIT_MS) { loader.execute(request) } } is SuccessResult
         return if (loaded) cached() else null
+    }
+
+    /** A shared device's (Konnekt), which sends it now or never. */
+    private fun fromVisitor(context: Context, visit: String, song: String): ParcelFileDescriptor? {
+        val picture = runBlocking { withTimeoutOrNull(WAIT_MS) { KultrApp.graph.devices.center.cover(visit, song) } } ?: return null
+        val file = File.createTempFile("cover", null, context.cacheDir)
+        return try {
+            file.writeBytes(picture)
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        } finally {
+            // An open file stays readable.
+            file.delete()
+        }
     }
 
     override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, order: String?): Cursor? = null

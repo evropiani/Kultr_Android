@@ -34,7 +34,7 @@ class Scrobbles(private val graph: AppGraph) {
 
     /** Tell the server what is playing right now. Best-effort. */
     fun nowPlaying(song: Song) {
-        if (song.isRadio || LocalLibrary.isLocal(song) || !graph.settings.current.scrobble) return
+        if (song.isForeign || LocalLibrary.isLocal(song) || !graph.settings.current.scrobble) return
         val client = graph.auth.client.value ?: return
         graph.scope.launch(Dispatchers.IO) {
             runCatching { client.scrobble(song.id, submission = false) }
@@ -43,7 +43,7 @@ class Scrobbles(private val graph: AppGraph) {
 
     /** A play counted: record it, bump the local play count, and send it. Internet radio is not a library track and is not sent. */
     fun played(song: Song, seconds: Int, completed: Boolean, source: String) {
-        if (song.isRadio) return
+        if (song.isForeign) return
         val db = graph.database.value ?: return
         graph.scope.launch(Dispatchers.IO) {
             val playedAt = System.currentTimeMillis()

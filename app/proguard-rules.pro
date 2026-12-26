@@ -21,3 +21,7 @@
 -dontwarn org.ietf.jgss.**
 -dontwarn org.newsclub.net.unix.**
 -dontwarn org.apache.logging.log4j.**
+
+# WebRTC's native half calls its Java half by name.
+-keep class org.webrtc.** { *; }
+-dontwarn org.webrtc.**

@@ -132,7 +132,7 @@ private class ListeningTracker(private val graph: AppGraph) {
         val current = song ?: return
         val last = lastPositionMs
         lastPositionMs = positionMs
-        if (scrobbled || current.isRadio || last == null) return
+        if (scrobbled || current.isForeign || last == null) return
         val moved = positionMs - last
         // Tempo-matched playback runs a few percent fast; allow for timer jitter too.
         if (moved > 0 && moved <= wallMs * 1.15 + 500) listenedMs += moved
@@ -295,7 +295,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** The banner's buttons for the player as it is, or as [mode] once a press has set it. */
     private fun bannerButtons(mode: PlayMode = playMode()): List<CommandButton> =
-        BannerButtons.of(mode, liked = currentSong()?.takeIf { !it.isRadio }?.let(::isLiked))
+        BannerButtons.of(mode, liked = currentSong()?.takeIf { !it.isForeign }?.let(::isLiked))
 
     private fun refreshBanner(mode: PlayMode = playMode()) {
         session?.setMediaButtonPreferences(bannerButtons(mode))
@@ -319,7 +319,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** The heart: like the song playing, or take the like back. */
     private fun toggleLike() {
-        val song = currentSong()?.takeIf { !it.isRadio } ?: return
+        val song = currentSong()?.takeIf { !it.isForeign } ?: return
         val liked = !isLiked(song)
         likePressed = song.id to liked
         refreshBanner()
@@ -463,6 +463,8 @@ class PlaybackService : MediaLibraryService() {
             sessions.clear()
             return
         }
+        // A visitor's music is gone by the next time.
+        if (queue.any { it.song.kultrVisit != null }) return
         // Keep the saved queue a sensible size around the current track.
         val from = (engine.index - 100).coerceAtLeast(0)
         val kept = queue.drop(from).take(500)
@@ -532,6 +534,8 @@ class PlaybackService : MediaLibraryService() {
 
         override suspend fun extendQueue(seeds: List<Song>, queued: List<Song>): List<Song> =
             withContext(Dispatchers.IO) {
+                // After somebody else's music it stays quiet: this library knows nothing like it.
+                if (seeds.firstOrNull()?.kultrVisit != null) return@withContext emptyList()
                 val picks = if (stations.station != null) {
                     stations.next(seeds.firstOrNull(), queued.mapTo(HashSet()) { it.id }, 8)
                 } else {

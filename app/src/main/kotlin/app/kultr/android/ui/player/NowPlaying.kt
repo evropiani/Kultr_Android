@@ -386,7 +386,7 @@ private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, con
             IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, contentDescription = t("More")) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(
-                    text = { Text(t("Play on device…")) },
+                    text = { Text(t("Konnekt")) },
                     leadingIcon = { Icon(Icons.Rounded.Devices, null) },
                     onClick = { menu = false; actions.graph.devices.sheetOpen.value = true },
                 )
@@ -397,7 +397,7 @@ private fun PlayerTopBar(song: Song, injektOn: Boolean, downloaded: Boolean, con
                         onClick = { menu = false; actions.dialogs.sleepTimer = true },
                     )
                 }
-                if (!song.isRadio) {
+                if (!song.isForeign) {
                     DropdownMenuItem(
                         text = { Text(t("Add to playlist…")) },
                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
@@ -584,7 +584,7 @@ private fun Transport(state: PlayerUiState, song: Song) {
         }
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        if (!song.isRadio) {
+        if (!song.isForeign) {
             IconButton(onClick = { actions.setFavourite(live ?: song, !starred) }) {
                 Icon(
                     if (starred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
@@ -633,7 +633,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.queueItems(state: Pla
                 modifier = Modifier.weight(1f),
             )
             var saving by remember { mutableStateOf(false) }
-            if (state.queue.any { !it.song.isRadio }) {
+            if (state.queue.any { !it.song.isForeign }) {
                 IconButton(onClick = { saving = true }) {
                     Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = t("Save as a playlist"), tint = Kultr.colors.ink2)
                 }
@@ -666,7 +666,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.queueItems(state: Pla
     } else {
         item(key = "karousel-head") {
             val settings by LocalActions.current.graph.settings.settings.collectAsStateWithLifecycle()
-            if ((state.karousel ?: settings.karousel) && state.current?.isRadio != true) {
+            if ((state.karousel ?: settings.karousel) && state.current?.isForeign != true) {
                 KarouselHeading(t("On: when the queue runs out, music like it keeps playing."))
             }
         }

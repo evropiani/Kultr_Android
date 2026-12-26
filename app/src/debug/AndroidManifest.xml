@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only in debug builds: what the Play on device test in .github/workflows/android.yml talks to. -->
+<!-- Only in debug builds: what the Konnekt test in .github/workflows/android.yml talks to. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <!-- Only adb holds this permission. -->
         <receiver
-            android:name=".e2e.PlayOnDeviceTest"
+            android:name=".e2e.KonnektTest"
             android:exported="true"
             android:permission="android.permission.DUMP" />
         <!-- The store screenshots: .github/screenshots/run.sh. -->

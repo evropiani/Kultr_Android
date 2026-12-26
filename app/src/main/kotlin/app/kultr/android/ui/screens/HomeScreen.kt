@@ -64,6 +64,7 @@ import app.kultr.android.ui.components.Shelf
 import app.kultr.android.ui.components.SongRow
 import app.kultr.android.ui.components.minCell
 import app.kultr.android.ui.player.CastButton
+import app.kultr.android.ui.player.DevicesButton
 import app.kultr.android.ui.rememberFolderPicker
 import app.kultr.android.ui.theme.Kultr
 import app.kultr.core.api.Album
@@ -113,6 +114,7 @@ fun HomeScreen() {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(Format.greeting(hour), style = MaterialTheme.typography.headlineMedium, color = Kultr.colors.ink, modifier = Modifier.weight(1f))
                     CastButton()
+                    DevicesButton()
                     IconButton(onClick = { actions.navigate(Routes.STATS) }) {
                         Icon(Icons.Rounded.BarChart, contentDescription = t("Listening stats"), tint = Kultr.colors.ink2)
                     }

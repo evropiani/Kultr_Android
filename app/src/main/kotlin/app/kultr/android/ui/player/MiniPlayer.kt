@@ -132,7 +132,7 @@ fun MiniPlayer(state: PlayerUiState, modifier: Modifier = Modifier) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (!song.isRadio) {
+            if (!song.isForeign) {
                 IconButton(onClick = { actions.setFavourite(live ?: song, !starred) }, modifier = Modifier.size(40.dp)) {
                     Icon(
                         if (starred) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,

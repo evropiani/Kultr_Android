@@ -65,7 +65,7 @@ fun planSet(
 ): List<PlannedTrack> {
     val total = max(1, minutes) * 60.0
     val used = HashSet<String>()
-    val usable = candidates.filter { it.second.duration >= 60 && !it.first.isRadio }
+    val usable = candidates.filter { it.second.duration >= 60 && !it.first.isForeign }
     val out = ArrayList<PlannedTrack>()
     var elapsed = 0.0
     var previous: Pair<Song, TrackAnalysis>? = null

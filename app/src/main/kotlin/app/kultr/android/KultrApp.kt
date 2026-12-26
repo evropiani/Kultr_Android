@@ -4,6 +4,8 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import androidx.media3.cast.Cast
+import app.kultr.android.connect.SharingService
+import app.kultr.android.connect.VisitCoverFetcher
 import app.kultr.android.data.OfflineManager
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -37,11 +39,18 @@ class KultrApp : Application(), SingletonImageLoader.Factory {
             NotificationChannel(OfflineManager.CHANNEL, getString(R.string.channel_downloads), NotificationManager.IMPORTANCE_LOW)
                 .apply { setShowBadge(false) },
         )
+        manager.createNotificationChannel(
+            NotificationChannel(SharingService.CHANNEL, getString(R.string.channel_konnekt), NotificationManager.IMPORTANCE_LOW)
+                .apply { setShowBadge(false) },
+        )
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(callFactory = { graph.http })) }
+            .components {
+                add(VisitCoverFetcher.Factory())
+                add(OkHttpNetworkFetcherFactory(callFactory = { graph.http }))
+            }
             .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.2).build() }
             .diskCache {
                 DiskCache.Builder()

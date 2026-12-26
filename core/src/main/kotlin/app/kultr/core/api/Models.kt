@@ -1,5 +1,6 @@
 package app.kultr.core.api
 
+import app.kultr.core.connect.Visiting
 import app.kultr.core.util.t
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -56,9 +57,14 @@ data class Song(
      * URL. Used for internet radio stations, which are not library tracks.
      */
     val kultrStreamUrl: String? = null,
+    /** Kultr-only: a song of somebody else's, playing here over Konnekt. It has nothing to do with this library. */
+    val kultrVisit: Visiting? = null,
 ) {
     val isStarred: Boolean get() = !starred.isNullOrEmpty()
     val isRadio: Boolean get() = kultrStreamUrl != null
+
+    /** Not one of this library's songs: radio, or somebody else's. */
+    val isForeign: Boolean get() = isRadio || kultrVisit != null
 
     /** The artwork id to ask the server for: the song's own, else its album's. */
     val artworkId: String? get() = coverArt ?: albumId
@@ -214,7 +220,10 @@ data class ServerInfo(
         }
 }
 
+/** A share link on the server: songs anyone with the address can hear, until it expires. */
 @Serializable
+data class Share(val id: String, val url: String = "")
+
 enum class AuthMode {
     /** md5(password + salt) on every request. The default and the safe choice. */
     @SerialName("token")

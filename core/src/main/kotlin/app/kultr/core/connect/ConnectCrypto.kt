@@ -24,10 +24,18 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
+/** What a code is for: linking a device of one's own, or sharing music with somebody else's for a while. */
+enum class CodeKind(val letters: Int, internal val salt: String) {
+    LINK(12, "kultr/code/1"), VISIT(8, "kultr/visit-code/1"),
+}
+
+/** A code that was typed in or scanned. Its length says what it is for. */
+data class TypedCode(val kind: CodeKind, val code: String)
+
 /**
- * The locks behind Play on device. Everything the devices tell each other is
+ * The locks behind Konnekt. Everything the devices tell each other is
  * encrypted here before the messenger gets it, with keys it never sees. The
- * same in Kultr on the web and for iOS: docs/PLAY-ON-DEVICE.md in the Kultr
+ * same in Kultr on the web and for iOS: docs/KONNEKT.md in the Kultr
  * repository has the details, connect-vectors.json in the tests the values
  * all of them have to arrive at.
  */
@@ -111,12 +119,26 @@ object ConnectCrypto {
         return KeyFactory.getInstance("EC").generatePublic(ECPublicKeySpec(ECPoint(x, y), curve)) as ECPublicKey
     }
 
-    /** The key two devices share: [asker] and [giver] are their public halves, in that order on both sides. */
-    private fun sharedKey(mine: KeyPair, theirs: ByteArray, asker: ByteArray, giver: ByteArray): ByteArray {
+    private fun agreed(mine: KeyPair, theirs: ByteArray): ByteArray {
         val agreement = KeyAgreement.getInstance("ECDH")
         agreement.init(mine.private)
         agreement.doPhase(publicKey(theirs), true)
-        return hkdf(agreement.generateSecret(), "kultr/allow/1", salt = asker + giver)
+        return agreement.generateSecret()
+    }
+
+    /** The key two devices share: [asker] and [giver] are their public halves, in that order on both sides. */
+    private fun sharedKey(mine: KeyPair, theirs: ByteArray, asker: ByteArray, giver: ByteArray): ByteArray =
+        hkdf(agreed(mine, theirs), "kultr/allow/1", salt = asker + giver)
+
+    /**
+     * The secret of a visit: what two devices share once one has typed the
+     * code the other shows. Both put in a key of their own ([guest] knocked,
+     * [host] shows the code), so knowing the code later on doesn't open what
+     * they say. Throws when [theirs] is no key.
+     */
+    fun visitSecret(mine: KeyPair, theirs: String, guest: String, host: String, door: ByteArray): ByteArray {
+        fun raw(text: String) = bytes(text) ?: throw InvalidKeyException("Not a public key")
+        return hkdf(agreed(mine, raw(theirs)), "kultr/visit/1", salt = raw(guest) + raw(host) + door)
     }
 
     class Box(val pub: String, val box: String)
@@ -174,24 +196,32 @@ object ConnectCrypto {
 
     /** Letters and digits that can't be mistaken for one another. */
     const val CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-    const val CODE_LENGTH = 12
 
     /** 32 letters: five bits of each byte, every letter equally likely. */
-    fun newCode(): String = randomBytes(CODE_LENGTH).map { CODE_ALPHABET[it.toInt() and 31] }.joinToString("")
+    fun newCode(kind: CodeKind = CodeKind.LINK): String =
+        randomBytes(kind.letters).map { CODE_ALPHABET[it.toInt() and 31] }.joinToString("")
 
     /** K7QM-2XPD-9FTA */
     fun showCode(code: String): String = code.chunked(4).joinToString("-")
 
-    /** What was typed, as a code, or null when it isn't one yet. */
-    fun readCode(typed: String): String? =
-        typed.uppercase().filterNot { it.isWhitespace() || it == '-' }
-            .takeIf { code -> code.length == CODE_LENGTH && code.all { it in CODE_ALPHABET } }
+    /** A QR code or a link holds an address with the code at its end. */
+    private val address = Regex("(?:#konnekt=|^kultr://konnekt/)([^&/?#]+)", RegexOption.IGNORE_CASE)
+
+    /** What was typed or scanned, as a code, or null when it isn't one yet. */
+    fun readCode(typed: String): TypedCode? {
+        val code = (address.find(typed.trim())?.groupValues?.get(1) ?: typed).uppercase().filterNot { it.isWhitespace() || it == '-' }
+        if (code.any { it !in CODE_ALPHABET }) return null
+        return CodeKind.entries.firstOrNull { it.letters == code.length }?.let { TypedCode(it, code) }
+    }
+
+    /** What a visit's QR code says: a phone's camera opens Kultr in the browser with it, Kultr's own scanner reads the code. */
+    fun addressOfCode(code: String): String = "https://evropiani.com/KultrWeb/#konnekt=$code"
 
     class Link(val room: String, val key: ByteArray)
 
     /** The room a code opens and its key. Slow on purpose, so codes can't be tried out in bulk. */
-    fun linkOfCode(code: String): Link {
-        val spec = PBEKeySpec(code.toCharArray(), "kultr/code/1".toByteArray(), 300_000, 512)
+    fun linkOfCode(code: String, kind: CodeKind = CodeKind.LINK): Link {
+        val spec = PBEKeySpec(code.toCharArray(), kind.salt.toByteArray(), 300_000, 512)
         val bits = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
         return Link(base64url(bits.copyOfRange(0, 32)), bits.copyOfRange(32, 64))
     }

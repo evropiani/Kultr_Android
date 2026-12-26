@@ -279,13 +279,13 @@ class OfflineManager(private val graph: AppGraph) {
     /** How many of [songs] are not downloaded yet — used to label buttons. */
     fun missing(songs: List<Song>): Int {
         val have = downloadedIds.value
-        return songs.count { !it.isRadio && it.id !in have }
+        return songs.count { !it.isForeign && it.id !in have }
     }
 
     suspend fun download(songs: List<Song>, label: String? = null) {
         val db = graph.database.value ?: return
         // Radio is live, and music on the phone is there already.
-        val wanted = songs.filter { !it.isRadio && !LocalLibrary.isLocal(it) }.distinctBy { it.id }
+        val wanted = songs.filter { !it.isForeign && !LocalLibrary.isLocal(it) }.distinctBy { it.id }
         val pending = withContext(Dispatchers.IO) {
             val rows = HashMap<String, DownloadEntity>()
             wanted.map { it.id }.chunked(SQL_CHUNK).forEach { chunk -> db.downloads().getMany(chunk).forEach { rows[it.songId] = it } }

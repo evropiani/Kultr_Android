@@ -12,7 +12,7 @@ import kotlin.math.roundToInt
 
 /**
  * What the devices tell each other. The full description, shared with Kultr
- * on the web and for iOS, is docs/PLAY-ON-DEVICE.md in the Kultr repository.
+ * on the web and for iOS, is docs/KONNEKT.md in the Kultr repository.
  */
 object ConnectProtocol {
     const val VERSION = 1
@@ -50,6 +50,8 @@ object ConnectProtocol {
             val own = byId[ref.id]
             when {
                 ref.st != null -> ref.toSong()
+                // Somebody else's, playing on a device of one's own: only that one has it.
+                Visiting.isVisiting(ref.id) -> null
                 own != null && (sameLibrary || plain(own.title) == plain(ref.t)) -> own
                 sameLibrary -> ref.toSong()
                 else -> {
@@ -88,7 +90,13 @@ data class SongRef(
     val st: String? = null,
     /** Added by Karousel. */
     val k: Boolean? = null,
+    /** On a visit: the song's address for the time of the visit, after the order's `b`. */
+    val u: String? = null,
+    /** On a visit: this song belongs to the device that hears this, not to the one that says it. */
+    val v: Boolean? = null,
 ) {
+    internal val isFine: Boolean get() = st == null || st.startsWith("https://", ignoreCase = true) || st.startsWith("http://", ignoreCase = true)
+
     /** A song made from what travelled, for a library that doesn't have it (yet). */
     fun toSong(): Song = Song(
         id = id, title = t, album = al, artist = a, albumId = ai, artistId = ri, coverArt = c, suffix = sf,
@@ -103,8 +111,77 @@ data class SongRef(
             id = song.id, t = song.title, a = song.artist, al = song.album, d = song.duration?.toDouble(), c = song.coverArt,
             ai = song.albumId, ri = song.artistId, sf = song.suffix, st = song.kultrStreamUrl, k = if (karousel) true else null,
         )
+
+        /**
+         * A song of this device, or one it got from the visit [visit], as that
+         * visit's other device knows it. Its own cover and artist pages mean
+         * nothing there; the album does, for asking for its cover only once.
+         */
+        fun onVisit(song: Song, visit: String, karousel: Boolean = false): SongRef {
+            val ref = of(song, karousel).copy(c = null, ri = null)
+            val from = song.kultrVisit
+            return when {
+                from?.visit == visit -> ref.copy(id = from.id, v = true)
+                soundsLikeAlac(song) -> ref.copy(sf = "alac")
+                else -> ref
+            }
+        }
+
+        /** Apple Lossless hides in the same files as AAC, and few devices play it. Nobody makes AAC with a bitrate like that. */
+        private fun soundsLikeAlac(song: Song) = song.suffix?.lowercase() in setOf("m4a", "mp4") && (song.bitRate ?: 0) > 500
+    }
+
+    /**
+     * What came along with an order on [visit], as a song to be played from
+     * there. [base] is what the addresses in that order begin with, [cover]
+     * the song whose cover stands for the whole album.
+     */
+    fun toVisitor(visit: String, base: String?, cover: String = id): Song {
+        val link = u?.let { base.orEmpty() + it }?.takeIf(Visiting::isShared)
+        return Song(
+            id = "${Visiting.PREFIX}$visit:$id", title = t, album = al, artist = a, suffix = sf, duration = d?.roundToInt(), kultrStreamUrl = st,
+            coverArt = if (st == null) "${Visiting.COVER}$visit:$cover" else null, kultrVisit = Visiting(visit, id, ai, link),
+        )
     }
 }
+
+/** Where a song comes from that belongs to the other device of a visit. */
+@Serializable
+data class Visiting(
+    val visit: String,
+    /** Its id over there. */
+    val id: String,
+    val album: String? = null,
+    /** An address on its server that works without a login. */
+    val link: String? = null,
+) {
+    companion object {
+        /** Songs that belong to the other device of a visit have ids of their own here, so none is taken for one of this library. */
+        const val PREFIX = "konnekt:"
+
+        /** And so do their covers: `konnekt-cover:<visit>:<song>`. */
+        const val COVER = "konnekt-cover:"
+
+        fun isVisiting(id: String): Boolean = id.startsWith(PREFIX)
+
+        /** The visit and the song a cover's id stands for, or null when it isn't a visitor's. */
+        fun coverOf(id: String?): Pair<String, String>? {
+            val (visit, song) = id?.takeIf { it.startsWith(COVER) }?.removePrefix(COVER)?.split(':', limit = 2)?.takeIf { it.size == 2 } ?: return null
+            return visit to song
+        }
+
+        private val shared = Regex("https?://[^/?#\\s]+(?:/[^?#\\s]*)?/share/s/[\\w-]+\\.[\\w-]+\\.[\\w-]+", RegexOption.IGNORE_CASE)
+
+        /** The only addresses taken from somebody else: songs in a share link of Navidrome. */
+        fun isShared(link: String): Boolean = shared.matches(link)
+
+        /** The id by which the other device of [visit] (null: a device of one's own) knows [song]. */
+        fun wireId(song: Song, visit: String?): String = song.kultrVisit?.takeIf { visit != null && it.visit == visit }?.id ?: song.id
+    }
+}
+
+/** Songs ready to travel; [base] is what the addresses in them begin with, on a visit. */
+class Packed(val refs: List<SongRef>, val base: String? = null)
 
 /**
  * One message of any kind. Every message has its kind [k], the sender's
@@ -166,6 +243,14 @@ data class ConnectMessage(
     val box: String? = null,
 
     // ask, check, allow, deny
+    // on a visit: orders with songs; pic; rtc
+    /** What the addresses in [songs] begin with. */
+    val b: String? = null,
+    /** A small JPEG as base64url. */
+    val d: String? = null,
+    /** What WebRTC wants the other end to know: an offer here, or the answer to it in [a]. [c] says which attempt it is. */
+    val o: String? = null,
+
     /** Which question to be let in it is about. Absent from Kultr up to 2.5, which can't be let in any more. */
     val q: String? = null,
     /** The 16 random bytes [q] was made from, shown together with [pub] once a linked device has answered. */
@@ -180,7 +265,7 @@ data class ConnectMessage(
     val isComplete: Boolean
         get() {
             if (s.isEmpty()) return false
-            val songsFit = songs != null && songs.size <= ConnectProtocol.WINDOW
+            val songsFit = songs != null && songs.size <= ConnectProtocol.WINDOW && songs.all { it.isFine }
             return when (k) {
                 "hello" -> id != null && name != null && os != null && pub != null
                 "ask" -> id != null && name != null && os != null && when {
@@ -188,13 +273,18 @@ data class ConnectMessage(
                     else -> isKey(q, 43) && (pub == null || (isKey(r, 22) && t != null))
                 }
                 "check" -> to != null && isKey(q, 43) && isKey(a, 43) && t != null
-                "state" -> p != null && repeat != null && src != null && i != null && total != null && pos != null && dur != null
+                "state" -> p != null && repeat != null && src != null && i != null && total != null && pos != null && dur != null && song?.isFine != false
                 "queue" -> from != null && total != null && i != null && songsFit
                 "watch" -> on != null
                 "done" -> to != null && c != null && ok != null
                 "moved" -> to != null && pub != null && box != null
                 "allow" -> to != null && q != null && pub != null && box != null
                 "removed" -> to != null
+                "bye", "nap" -> true
+                "art", "pic" -> id != null
+                "rtc" -> to != null && c != null && (o != null || a != null)
+                "knock" -> id != null && name != null && os != null && isKey(pub, 87)
+                "welcome" -> to != null && id != null && name != null && os != null && isKey(pub, 87)
                 "deny" -> to != null && q != null
                 "cmd" -> to != null && c != null && when (order) {
                     null -> false
@@ -215,14 +305,14 @@ data class ConnectMessage(
 
     companion object {
         // Nulls stay out; what a newer Kultr adds is skipped.
-        private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
+        internal val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
         fun read(text: String): ConnectMessage? =
             runCatching { json.decodeFromString(serializer(), text) }.getOrNull()?.takeIf { it.isComplete }
 
         // ------------------------------------------------------------ orders --
 
-        /** An order without anything more to say: play, pause, next, previous, mix, shuffle, repeat, clear. */
+        /** An order without anything more to say: play, pause, next, previous, mix, shuffle, repeat, clear; and give, on a visit. */
         fun order(what: String) = ConnectMessage("cmd", order = what)
 
         fun seek(positionMs: Long) = ConnectMessage("cmd", order = "seek", pos = positionMs.toDouble())
@@ -236,13 +326,16 @@ data class ConnectMessage(
 
         fun move(index: Int, id: String, dest: Int) = ConnectMessage("cmd", order = "move", i = index, id = id, dest = dest)
 
-        fun add(songs: List<SongRef>, next: Boolean) = ConnectMessage("cmd", order = "add", songs = songs, at = if (next) "next" else "end")
+        fun add(songs: Packed, next: Boolean) =
+            ConnectMessage("cmd", order = "add", songs = songs.refs, b = songs.base, at = if (next) "next" else "end")
 
         /** Play these as if picked on that device. */
-        fun start(songs: List<SongRef>, index: Int, source: String) = ConnectMessage("cmd", order = "start", songs = songs, i = index, src = source)
+        fun start(songs: Packed, index: Int, source: String) =
+            ConnectMessage("cmd", order = "start", songs = songs.refs, b = songs.base, i = index, src = source)
 
         /** Take over a queue as it is, order, place and all. */
-        fun load(songs: List<SongRef>, index: Int, positionMs: Long, play: Boolean, source: String, repeat: String) =
-            ConnectMessage("cmd", order = "load", songs = songs, i = index, pos = positionMs.toDouble(), play = play, src = source, repeat = repeat)
+        fun load(songs: Packed, index: Int, positionMs: Long, play: Boolean, source: String, repeat: String) = ConnectMessage(
+            "cmd", order = "load", songs = songs.refs, b = songs.base, i = index, pos = positionMs.toDouble(), play = play, src = source, repeat = repeat,
+        )
     }
 }

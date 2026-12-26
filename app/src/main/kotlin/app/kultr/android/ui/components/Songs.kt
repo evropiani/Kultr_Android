@@ -121,7 +121,7 @@ fun SongRow(
     dragPayload: (() -> DragPayload?)? = { DragPayload(song.title, song.artworkId) { listOf(song) } },
 ) {
     val colors = Kultr.colors
-    val draggable = dragPayload != null && LocalDragDrop.current != null && !song.isRadio
+    val draggable = dragPayload != null && LocalDragDrop.current != null && !song.isForeign
     Row(
         modifier
             .fillMaxWidth()
@@ -219,7 +219,7 @@ fun SongMenu(
         MenuItem(t("Play"), Icons.Rounded.PlayArrow, onDismiss) { actions.play(listOf(song)) }
         MenuItem(t("Play next"), Icons.Rounded.SkipNext, onDismiss) { actions.playNext(listOf(song)) }
         MenuItem(t("Add to queue"), Icons.AutoMirrored.Rounded.QueueMusic, onDismiss) { actions.enqueue(listOf(song)) }
-        if (!song.isRadio) {
+        if (!song.isForeign) {
             MenuItem(t("Add to playlist…"), Icons.AutoMirrored.Rounded.PlaylistAdd, onDismiss) { actions.addToPlaylist(listOf(song)) }
             MenuItem(t("Add to crate…"), Icons.Rounded.Inventory2, onDismiss) { actions.addToCrate(CrateItem.Songs(listOf(song))) }
             if (starredShown(song)) {

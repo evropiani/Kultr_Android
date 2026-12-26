@@ -18,10 +18,10 @@ class AutoQueue(private val graph: AppGraph) {
         val exclude = recent.map { it.id }.toHashSet() + seed.id
         val pool = LinkedHashMap<String, Song>()
         fun add(songs: List<Song>) {
-            for (song in songs) if (song.id !in exclude && !song.isRadio) pool.putIfAbsent(song.id, song)
+            for (song in songs) if (song.id !in exclude && !song.isForeign) pool.putIfAbsent(song.id, song)
         }
         val library = graph.library
-        if (!seed.isRadio) add(library.similarSongs(seed.id, 60))
+        if (!seed.isForeign) add(library.similarSongs(seed.id, 60))
         val artistId = seed.artistId
         if (pool.size < count * 3 && artistId != null) add(library.songsOfArtistNow(artistId).shuffled().take(80))
         if (pool.size < count * 3 && seed.genre != null) add(library.randomSongs(200, seed.genre))

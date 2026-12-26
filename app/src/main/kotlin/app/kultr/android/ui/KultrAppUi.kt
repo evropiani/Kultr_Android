@@ -87,6 +87,7 @@ import app.kultr.android.ui.screens.CrateScreen
 import app.kultr.android.ui.screens.DownloadIndicator
 import app.kultr.android.ui.screens.DownloadsScreen
 import app.kultr.android.ui.screens.GenreScreen
+import app.kultr.android.ui.screens.GuestScreen
 import app.kultr.android.ui.screens.HomeScreen
 import app.kultr.android.ui.screens.LibraryScreen
 import app.kultr.android.ui.screens.LibrarySectionScreen
@@ -197,36 +198,85 @@ fun KultrAppUi(graph: AppGraph, openPlayerRequest: Int, openDownloadsRequest: In
         welcomed = true
     }
 
-    when {
-        !welcomed -> WelcomeFlow(graph, returning = false, onFinished = ::finishWelcome)
-        profile == null -> WelcomeFlow(graph, returning = true, onFinished = ::finishWelcome)
-        // The music on the phone needs no server and no sign-in.
-        client == null && !profile.local -> LoginScreen(
-            graph,
-            prefillUrl = profile.serverUrl,
-            prefillUser = profile.username,
-            onCancel = { graph.auth.signOut() },
-        )
-        else -> Box(Modifier.fillMaxSize()) {
-            MainUi(
-                graph = graph,
-                openPlayerRequest = openPlayerRequest,
-                openDownloadsRequest = openDownloadsRequest,
-                onAddServer = { login = LoginRequest() },
-                onSignIn = { p: ServerProfile -> login = LoginRequest(p.serverUrl, p.username) },
+    val devices by graph.devices.state.collectAsStateWithLifecycle()
+    val visiting = devices.visits.isNotEmpty()
+    var leaving by remember { mutableStateOf(false) }
+
+    Box(Modifier.fillMaxSize()) {
+        when {
+            !welcomed || profile == null -> {
+                // Connected with somebody's code: that needs no library here.
+                if (visiting && !leaving) {
+                    GuestScreen(graph, onSignIn = { leaving = true })
+                } else {
+                    BackHandler(enabled = visiting) { leaving = false }
+                    WelcomeFlow(
+                        graph,
+                        returning = welcomed,
+                        onFinished = {
+                            leaving = false
+                            finishWelcome()
+                        },
+                    )
+                }
+                MessageBar(graph, Modifier.align(Alignment.BottomCenter).imePadding().navigationBarsPadding().padding(bottom = 8.dp))
+            }
+            // The music on the phone needs no server and no sign-in.
+            client == null && !profile.local -> LoginScreen(
+                graph,
+                prefillUrl = profile.serverUrl,
+                prefillUser = profile.username,
+                onCancel = { graph.auth.signOut() },
             )
-            val request = login
-            if (request != null) {
-                BackHandler { login = null }
-                LoginScreen(
-                    graph,
-                    prefillUrl = request.url,
-                    prefillUser = request.user,
-                    onCancel = { login = null },
-                    onDone = { login = null },
+            else -> {
+                MainUi(
+                    graph = graph,
+                    openPlayerRequest = openPlayerRequest,
+                    openDownloadsRequest = openDownloadsRequest,
+                    onAddServer = { login = LoginRequest() },
+                    onSignIn = { p: ServerProfile -> login = LoginRequest(p.serverUrl, p.username) },
                 )
+                val request = login
+                if (request != null) {
+                    BackHandler { login = null }
+                    LoginScreen(
+                        graph,
+                        prefillUrl = request.url,
+                        prefillUser = request.user,
+                        onCancel = { login = null },
+                        onDone = { login = null },
+                    )
+                }
             }
         }
+        // Wherever Kultr is at the moment: also when a new device asks to be linked, and for a code without any library.
+        DevicesSheetHost()
+    }
+}
+
+/** What Kultr has to say, at the bottom of the screen. */
+@Composable
+private fun MessageBar(graph: AppGraph, modifier: Modifier = Modifier) {
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        graph.messages.messages.collect { message ->
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(Message(message.text, message.kind, message.long))
+        }
+    }
+    SnackbarHost(snackbar, modifier = modifier) { data ->
+        val colors = Kultr.colors
+        val kind = (data.visuals as? Message)?.kind ?: MessageKind.INFO
+        Snackbar(
+            modifier = Modifier.padding(horizontal = 12.dp),
+            containerColor = colors.elevated,
+            contentColor = when (kind) {
+                MessageKind.ERROR -> colors.danger
+                MessageKind.WARNING -> colors.warning
+                MessageKind.SUCCESS -> colors.ink
+                MessageKind.INFO -> colors.ink
+            },
+        ) { Text(data.visuals.message) }
     }
 }
 
@@ -247,7 +297,6 @@ private fun MainUi(
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     val player by graph.player.state.collectAsStateWithLifecycle()
     val settings by graph.settings.settings.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
 
     val actions = remember(nav) {
         AppActions(
@@ -286,12 +335,6 @@ private fun MainUi(
                     nav.navigate(route) { launchSingleTop = true }
                 }
             }
-        }
-    }
-    LaunchedEffect(Unit) {
-        graph.messages.messages.collect { message ->
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(Message(message.text, message.kind, message.long))
         }
     }
 
@@ -473,27 +516,14 @@ private fun MainUi(
             }
 
             // Messages show over everything, the full player too.
-            SnackbarHost(
-                snackbar,
+            MessageBar(
+                graph,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .imePadding()
                     .then(if (playerOpen) Modifier.navigationBarsPadding() else Modifier)
                     .padding(bottom = if (keyboardOpen || playerOpen) 8.dp else chromeInset),
-            ) { data ->
-                val colors = Kultr.colors
-                val kind = (data.visuals as? Message)?.kind ?: MessageKind.INFO
-                Snackbar(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    containerColor = colors.elevated,
-                    contentColor = when (kind) {
-                        MessageKind.ERROR -> colors.danger
-                        MessageKind.WARNING -> colors.warning
-                        MessageKind.SUCCESS -> colors.ink
-                        MessageKind.INFO -> colors.ink
-                    },
-                ) { Text(data.visuals.message) }
-            }
+            )
 
             DropZoneOverlay(dragDrop)
         }
@@ -510,7 +540,5 @@ private fun MainUi(
         incomingStyle?.let { style -> StylePreviewDialog(style, onDone = { graph.incomingStyle.value = null }) }
         dialogs.rate?.let { song -> RatingDialog(song, onDismiss = { dialogs.rate = null }) }
         if (dialogs.sleepTimer) SleepTimerDialog(onDismiss = { dialogs.sleepTimer = false })
-        // Also when a new device asks to be linked, wherever Kultr is at the moment.
-        DevicesSheetHost()
     }
 }

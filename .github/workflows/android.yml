@@ -73,10 +73,10 @@ jobs:
           # Lint prints only its first failure; show the whole text report.
           find app/build -name "lint-results-debug.txt" -exec cat {} \; 2>/dev/null | head -300 || true
 
-  # Play on device with a real second device: .github/e2e.
+  # Konnekt with real other devices, one of them Kultr in a browser: .github/e2e.
   devices:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -107,10 +107,24 @@ jobs:
           sleep 5
           kill -0 $! || { cat emulator.log; exit 1; }
 
-      - name: Build
-        run: ./gradlew --console=plain -q :app:assembleDebug
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: evropiani/Kultr
+          ref: cc/project-thread-snakb8
+          path: web
 
-      - name: Play on device in the emulator
+      - name: Build
+        run: |
+          (cd web && npm ci --no-audit --no-fund && npx vite build --outDir "$RUNNER_TEMP/web") > web.log 2>&1 &
+          WEB=$!
+          ./gradlew --console=plain -q :app:assembleDebug
+          wait $WEB || { tail -40 web.log; exit 1; }
+          npm install --no-save --no-audit --no-fund --prefix .github/e2e playwright@1.63.0
+          cd .github/e2e && npx playwright install --with-deps chromium > /dev/null
+
+      - name: Konnekt in the emulator
+        env:
+          WEB: ${{ runner.temp }}/web
         run: |
           timeout 300 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done' || { tail -50 emulator.log; exit 1; }
           adb shell settings put global window_animation_scale 0
@@ -119,7 +133,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: play-on-device
+          name: konnekt
           path: shots
           if-no-files-found: ignore
 
@@ -134,7 +148,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: play-on-device
+          name: konnekt
           path: shots
 
       - name: Keep the pictures

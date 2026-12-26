@@ -29,6 +29,11 @@ object CastSupport {
     /** URL and MIME type for a receiver, or null when there is no way to stream [song]. */
     fun streamFor(song: Song, client: SubsonicClient?): Pair<String, String>? {
         song.kultrStreamUrl?.let { return it to (song.contentType ?: "audio/mpeg") }
+        song.kultrVisit?.let { from ->
+            // Only what is on somebody's server: the receiver knows no way to their device.
+            val suffix = song.suffix?.lowercase()
+            return from.link?.takeIf { suffix != null && suffix in native }?.let { it to "audio/$suffix" }
+        }
         // A file on the phone is out of the receiver's reach.
         if (LocalLibrary.isLocal(song)) return null
         client ?: return null
@@ -76,7 +81,7 @@ class KultrMediaItemConverter(private val client: () -> SubsonicClient?) : Media
     /** The receiver can't read Kultr's own addresses for covers; it gets the server's, like the music's. */
     private fun withServerCover(item: MediaItem): MediaItem {
         val song = MediaItems.songOf(item)?.takeUnless { it.isRadio }
-        val cover = song?.artworkId?.takeUnless { LocalLibrary.isLocalArt(it) }
+        val cover = song?.artworkId?.takeUnless { LocalLibrary.isLocalArt(it) || song.kultrVisit != null }
         val address = LocalLibrary.artwork(cover, 512, client())?.let(Uri::parse)
         return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setArtworkUri(address).build()).build()
     }

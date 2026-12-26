@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Palette
@@ -207,6 +208,13 @@ private fun Choice(graph: AppGraph, returning: Boolean, onServer: () -> Unit, on
             title = t("On this phone"),
             body = t("Choose the folders your music is in. No server, no account: Kultr plays your files, with their covers, albums and artists."),
             onClick = onLocal,
+        )
+        Spacer(Modifier.height(14.dp))
+        ChoiceCard(
+            icon = Icons.Rounded.Devices,
+            title = t("Got a code? Connect with Konnekt"),
+            body = t("Hear music from somebody else’s Kultr on this device. You need no server and no login for it, only the code the other device shows."),
+            onClick = { graph.devices.openCodeEntry() },
         )
         // Signed out of everything: the libraries already set up are one tap away.
         val saved = profiles.filter { it.enabled && it.usable }

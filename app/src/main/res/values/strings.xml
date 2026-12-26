@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name" translatable="false">Kultr</string>
     <string name="channel_downloads">Downloads</string>
+    <string name="channel_konnekt">Konnekt</string>
 
     <!-- Home screen widget -->
     <string name="widget_name">Kultr — Now playing</string>

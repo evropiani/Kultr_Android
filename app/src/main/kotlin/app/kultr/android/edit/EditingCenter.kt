@@ -111,7 +111,7 @@ class EditingCenter(private val graph: AppGraph) {
 
     /** Whether the Edit entries show for [song]: music on the phone, or any song for a server admin. */
     fun canEdit(song: Song, profile: ServerProfile? = graph.auth.active.value, admins: Map<String, Boolean> = _admins.value): Boolean {
-        if (song.isRadio) return false
+        if (song.isForeign) return false
         val ext = (song.suffix?.takeIf { it.isNotBlank() } ?: song.path?.substringAfterLast('/')?.substringAfterLast('.', "")).orEmpty().lowercase()
         if (ext.isNotEmpty() && ext !in EditableFormat.extensions) return false
         if (LocalLibrary.isLocal(song)) return true

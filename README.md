@@ -67,12 +67,14 @@ takes them again when started by hand.
   nearest frame, FLAC, WAV and AIFF to the sample). Navidrome can't change
   files, so Kultr saves them into the music folder over SFTP or WebDAV and
   asks it to scan; originals stay on the phone for a week.
-- **Play on device.** Send the music to Kultr on another device (a browser,
+- **Konnekt.** Send the music to Kultr on another device of yours (a browser,
   Windows, Linux, an iPhone or another Android phone) and control it from
-  here, or let that device control this phone. Off until you turn it on;
-  what the devices say to each other is encrypted, and music and passwords
+  here with its real volume, or let that device control this phone. With a
+  code or a QR code it also works with somebody else's device, on any network
+  and without either login, until one of the two taps ✕. Off until you turn it
+  on; what the devices say to each other is encrypted, and music and passwords
   never pass through the messenger. How it works:
-  [PLAY-ON-DEVICE.md](https://github.com/evropiani/Kultr/blob/main/docs/PLAY-ON-DEVICE.md).
+  [KONNEKT.md](https://github.com/evropiani/Kultr/blob/main/docs/KONNEKT.md).
 - **Library mirror.** A server's whole library is synced into a local
   database, so browsing and search are instant and work offline. Later syncs
   fetch only what changed; they can run at start-up and periodically in the
@@ -205,11 +207,12 @@ without the keys, no update can be signed to install over existing copies.
 
 | Module | What it holds |
 | --- | --- |
-| `core` | Plain Kotlin, no Android: the Subsonic API client, the audio analysis (FFT, tempo, key, structure), the InjeKt transition planner and energy planner, the two-deck playback engine, Karousel and station rules, the library and listening sync, the catalogue that groups local files into albums and artists, the command bar's words, the monthly recap, version comparison and release notes, the settings model (Studio styles, crates, notes, widgets) with its import/export, and the song editor's engine (ID3, FLAC, MP4 and WAV/AIFF tag writers, MP3, M4A and PCM cutters, a lossless FLAC decoder and encoder, SFTP and WebDAV saving), and Play on device's messages, encryption and remote control. Unit-tested on the JVM. |
+| `core` | Plain Kotlin, no Android: the Subsonic API client, the audio analysis (FFT, tempo, key, structure), the InjeKt transition planner and energy planner, the two-deck playback engine, Karousel and station rules, the library and listening sync, the catalogue that groups local files into albums and artists, the command bar's words, the monthly recap, version comparison and release notes, the settings model (Studio styles, crates, notes, widgets) with its import/export, and the song editor's engine (ID3, FLAC, MP4 and WAV/AIFF tag writers, MP3, M4A and PCM cutters, a lossless FLAC decoder and encoder, SFTP and WebDAV saving), and Konnekt's messages, encryption, visits and remote control. Unit-tested on the JVM. |
 | `app` | The Android app: its German (`assets/l10n/de.json`, the same file Kultr for iOS translates from, plus Android's own lines), a Room database per library (each server, and the music on the phone), the folder scanner, WorkManager jobs for sync, downloads and analysis, the update checker, a Media3 `MediaLibraryService` whose player drives two ExoPlayer decks through the core engine (with a custom audio processor for fades, EQ and filters), the home screen widget, and the Jetpack Compose interface with its liquid glass. |
 
 Libraries: Jetpack Compose with Material 3, Media3 (ExoPlayer, session and Cast),
-Room, WorkManager, Navigation, Coil, OkHttp, JSch (SFTP) and kotlinx.serialization.
+Room, WorkManager, Navigation, Coil, OkHttp, JSch (SFTP), WebRTC and ZXing (Konnekt)
+and kotlinx.serialization.
 
 ## License
 

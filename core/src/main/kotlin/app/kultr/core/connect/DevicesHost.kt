@@ -4,6 +4,7 @@ import app.kultr.core.api.Song
 import app.kultr.core.api.SubsonicClient
 import app.kultr.core.engine.RepeatMode
 import okhttp3.OkHttpClient
+import java.io.File
 
 /** The library in use: a server's, or the music on the device itself ([client] is null then, and while signed out of it). */
 class LinkedLibrary(val id: String, val local: Boolean, val client: SubsonicClient?)
@@ -42,7 +43,7 @@ interface OwnPlayer {
     val picture: PlayerPicture
     val positionMs: Long
 
-    /** 0 to 100, or null when it can't be changed (on a Cast receiver). */
+    /** The device's own volume, 0 to 100, or null when it can't be changed (on a Cast receiver). */
     val volume: Int?
 
     fun setVolume(percent: Int)
@@ -68,6 +69,9 @@ interface OwnPlayer {
     /** Takes a queue over as it is: order, place and all. */
     fun takeOver(queue: List<QueuedSong>, index: Int, positionMs: Long, play: Boolean, source: String, repeat: RepeatMode)
 
+    /** Takes the songs of [visit] out of the queue: it is over, and so is what plays of it. */
+    fun dropVisit(visit: String)
+
     /** Waits until music that was just started is heard. False when it isn't after a while. */
     suspend fun settled(): Boolean
 }
@@ -85,6 +89,24 @@ interface DevicesHost {
 
     /** Null when signed out. */
     val library: LinkedLibrary?
+
+    /** WebRTC, or null where it isn't there. */
+    val direct: DirectConnections?
+
+    /** A folder of its own for songs of other devices while they play. */
+    val folder: File
+
+    /** The kinds of file the player here can play, by their endings. */
+    val formats: List<String>
+
+    /** The bitrate the person allows for streaming, or 0 for the files as they are. */
+    val streamLimit: Int
+
+    /** [song]'s own file when it is on this device, downloaded or not from a server at all; else null. */
+    suspend fun fileOf(song: Song): SongSource?
+
+    /** [song]'s cover as a JPEG of at most [side] pixels, or null when there is none. */
+    suspend fun smallCover(song: Song, side: Int): ByteArray?
 
     suspend fun songsByIds(ids: List<String>): List<Song>
     suspend fun allSongs(): List<Song>

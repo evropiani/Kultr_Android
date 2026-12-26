@@ -356,7 +356,7 @@ class SubsonicClient(
 
     // --------------------------------------------------------- playlists --
 
-    /** The account's playlists, without the one that links devices for Play on device ([ServerLink]). */
+    /** The account's playlists, without the one that links devices for Konnekt ([ServerLink]). */
     suspend fun getPlaylists(): List<Playlist> = getEveryPlaylist().filterNot { it.comment.orEmpty().startsWith(ServerLink.MARK) }
 
     suspend fun getEveryPlaylist(): List<Playlist> = request("getPlaylists").decodeList("playlists", "playlist")
@@ -395,6 +395,26 @@ class SubsonicClient(
 
     suspend fun deletePlaylist(id: String) {
         request("deletePlaylist", listOf("id" to id))
+    }
+
+    // ------------------------------------------------------------ shares --
+
+    /** Makes [ids] playable by address, without a login, until [expires] (ms). Null from a server that doesn't say what it made. */
+    suspend fun createShare(ids: List<String>, description: String, expires: Long): Share? =
+        request("createShare", listOf("id" to ids, "description" to description, "expires" to expires)).decodeList<Share>("shares", "share").firstOrNull()
+
+    suspend fun deleteShare(id: String) {
+        request("deleteShare", listOf("id" to id))
+    }
+
+    /** What Navidrome lists for a share: a playlist with the address of each song. */
+    suspend fun sharePlaylist(id: String): String {
+        val root = base ?: throw NetworkException(t("“%@” is not a valid server address.", baseUrl))
+        val url = root.newBuilder().addPathSegment("share").addPathSegment(id).addPathSegment("m3u").build()
+        http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build().newCall(Request.Builder().url(url).build()).await().use { res ->
+            if (!res.isSuccessful) throw NetworkException(t("Server responded with HTTP %@ %@.", res.code, res.message).trim())
+            return res.body.string()
+        }
     }
 
     // ------------------------------------------------------- annotations --

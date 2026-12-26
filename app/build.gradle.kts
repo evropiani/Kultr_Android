@@ -46,8 +46,8 @@ android {
         applicationId = "app.kultr.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "2.6.1"
+        versionCode = 25
+        versionName = "2.7.0"
     }
 
     signingConfigs {
@@ -68,6 +68,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // WebRTC is large and built for every processor: phones and tablets have one of these two.
+            ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
     }
 
@@ -93,6 +95,8 @@ android {
             // Java 9+ variants of library classes (JSch has many); Android never loads them.
             excludes += "/META-INF/versions/**"
         }
+        // Compressed in the APK, which halves WebRTC's part of the download.
+        jniLibs { useLegacyPackaging = true }
     }
 
     lint {
@@ -137,6 +141,11 @@ dependencies {
     implementation(libs.compose.material3)
     implementation(libs.compose.material.icons.extended)
     debugImplementation(libs.compose.ui.tooling)
+
+    // Konnekt: music straight from one device to the other, and QR codes, drawn and scanned.
+    implementation(libs.webrtc)
+    implementation(libs.zxing)
+    implementation(libs.zxing.android)
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)

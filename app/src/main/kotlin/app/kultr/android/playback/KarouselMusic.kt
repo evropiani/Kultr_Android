@@ -29,7 +29,7 @@ class KarouselMusic(private val graph: AppGraph) : KarouselSources {
     @Volatile private var deadline = 0L
 
     private fun playable(song: Song): Boolean =
-        !song.isRadio && (graph.isLocal || online || song.id in graph.offline.downloadedIds.value)
+        !song.isForeign && (graph.isLocal || online || song.id in graph.offline.downloadedIds.value)
 
     /** [block]'s answer from the server, or [empty] when it can't be reached or the search has waited long enough. */
     private suspend fun <T> fromServer(empty: T, block: suspend () -> T): T {

@@ -27,7 +27,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Play on device's locks and messages. connect-vectors.json is the same file
+ * Konnekt's locks and messages. connect-vectors.json is the same file
  * as tests/connect-vectors.json in the Kultr repository: web, iOS and Android
  * all have to arrive at these values, or they couldn't read each other.
  */
@@ -118,9 +118,58 @@ class ConnectTest {
         assertEquals(vector("codeRoom"), link.room)
         assertEquals(vector("codeLinkKey"), ConnectCrypto.base64url(link.key))
         val code = ConnectCrypto.newCode()
-        assertEquals(code, ConnectCrypto.readCode(" " + ConnectCrypto.showCode(code).lowercase()))
+        assertEquals(TypedCode(CodeKind.LINK, code), ConnectCrypto.readCode(" " + ConnectCrypto.showCode(code).lowercase()))
         assertNull(ConnectCrypto.readCode("K7QM-2XPD-9FT"))
         assertNull(ConnectCrypto.readCode("K7QM-2XPD-9FT0"))
+    }
+
+    @Test
+    fun visitCodes() {
+        val door = ConnectCrypto.linkOfCode(vector("visitCode"), CodeKind.VISIT)
+        assertEquals(vector("visitRoom"), door.room)
+        assertEquals(vector("visitLinkKey"), ConnectCrypto.base64url(door.key))
+        val guest = keys("asker", vector("askerPub"))
+        val host = keys("host", vector("hostPub"))
+        val secrets = listOf(guest to vector("hostPub"), host to vector("askerPub")).map { (mine, theirs) ->
+            ConnectCrypto.base64url(ConnectCrypto.visitSecret(mine, theirs, guest = vector("askerPub"), host = vector("hostPub"), door = door.key))
+        }
+        assertEquals(List(2) { vector("visitSecret") }, secrets)
+
+        val code = ConnectCrypto.newCode(CodeKind.VISIT)
+        val typed = TypedCode(CodeKind.VISIT, code)
+        val ways = listOf(ConnectCrypto.showCode(code).lowercase(), ConnectCrypto.addressOfCode(code), "kultr://konnekt/$code")
+        assertEquals(List(3) { typed }, ways.map(ConnectCrypto::readCode))
+        assertNull(ConnectCrypto.readCode("https://evropiani.com/"))
+    }
+
+    @Test
+    fun songsOnAVisit() {
+        val song = Song("5", title = "T", artist = "A", album = "B", albumId = "al", coverArt = "cover", suffix = "m4a", bitRate = 900, duration = 100)
+        val lent = SongRef.onVisit(song, "V")
+        assertEquals(listOf("alac", "al", null), listOf(lent.sf, lent.ai, lent.c))
+        val guest = lent.copy(u = "aa.bb.cc").toVisitor("V", "https://music.example/nd/share/s/")
+        assertEquals("konnekt:V:5" to "https://music.example/nd/share/s/aa.bb.cc", guest.id to guest.kultrVisit?.link)
+        assertTrue(guest.isForeign && !guest.isRadio)
+        // No other address than a shared song's.
+        for (u in listOf("https://music.example/admin", "javascript:1", "ftp://x/share/s/a.b.c", "https://x/share/s/a.b.c?a=b", "https://x/share/s/a.b.c#share/s/a.b.c")) {
+            assertNull(lent.copy(u = u).toVisitor("V", null).kultrVisit?.link, u)
+        }
+        // They go back as what they are, and mean nothing to anybody else.
+        assertEquals("5" to true, SongRef.onVisit(guest, "V").let { it.id to it.v })
+        assertEquals("konnekt:V:5" to null, SongRef.onVisit(guest, "W").let { it.id to it.v })
+        assertEquals("V" to "5", Visiting.coverOf(guest.coverArt))
+        assertNull(Visiting.coverOf("cover"))
+        assertNull(ConnectMessage.read("""{"k":"cmd","s":"a","n":1,"to":"b","c":1,"do":"start","i":0,"src":"","songs":[{"id":"1","t":"T","st":"file:///etc/passwd"}]}"""))
+    }
+
+    @Test
+    fun addressesInAShare() {
+        val claims = ConnectCrypto.base64url("""{"id":"song-1"}""".toByteArray())
+        val list = "#EXTM3U\n#EXTINF:1,A - B\nhttp://localhost:4533/share/s/aa.$claims.cc\nhttps://elsewhere.example/other\n"
+        assertEquals(mapOf("song-1" to "https://music.example/nd/share/s/aa.$claims.cc"), VisitMusic.addressesIn(list, "https://music.example/nd"))
+        assertEquals("https://share.example", VisitMusic.publicBase("https://music.example", "https://share.example"))
+        assertEquals("https://music.example", VisitMusic.publicBase("https://music.example", "http://share.example"))
+        assertTrue(listOf("10.0.0.5", "nas", "nas.local", "172.20.1.1", "::1").all(VisitMusic::isPrivate) && !VisitMusic.isPrivate("172.32.1.1"))
     }
 
     @Test
