@@ -219,4 +219,11 @@ and kotlinx.serialization.
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+GNU General Public License v3.0, see [LICENSE](LICENSE). You may use, change
+and share Kultr for Android, and whoever passes a changed version on has to
+share its code under the same license. Up to version 2.8.0, Kultr for Android
+was under the Apache License 2.0.
+
+The license covers the code, not the names “evropiani” and “Kultr”
+or their logos and icons. If you publish a version of your own, give it another
+name and icon.
