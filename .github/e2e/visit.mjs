@@ -369,6 +369,7 @@ try {
   await enterInBrowser((await phone()).code)
   await laptop.button(laptop.sheet, 'Yes, sign it in').click()
   await phoneIs('says welcome', 30, (now) => now.greeting === 'friend' && now.server === 'http://10.0.2.2:4533')
+  await pause(1_800)
   picture('greeting')
   await until('browser: knows that it worked', 10, () => laptop.page.getByText(/is signed in\.$/).first().isVisible())
   await phoneIs('and goes on to the library', 15, (now) => !now.greeting)

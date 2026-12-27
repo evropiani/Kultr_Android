@@ -7,6 +7,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -204,8 +205,14 @@ private fun Greeting(graph: AppGraph, name: String, onDone: () -> Unit) {
         val width = min(maxWidth - 48.dp, 460.dp)
         val side = (width - GAP * (ROW - 1)) / ROW
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(28.dp)) {
-            // Its room is there from the start, so the name doesn't jump.
-            Column(Modifier.height(side * 2 + GAP).clearAndSetSemantics { }, verticalArrangement = Arrangement.spacedBy(GAP, Alignment.Bottom)) {
+            // Its room is there from the start, so the name doesn't jump. It goes to
+            // the middle when there is nothing to show.
+            val room by animateDpAsState(if (shown && covers.isEmpty()) 0.dp else side * 2 + GAP, if (still) snap() else tween(350), label = "room")
+            Column(
+                Modifier.height(room).clearAndSetSemantics { },
+                verticalArrangement = Arrangement.spacedBy(GAP, Alignment.Bottom),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 covers.chunked(ROW).forEachIndexed { row, images ->
                     Row(horizontalArrangement = Arrangement.spacedBy(GAP)) {
                         images.forEachIndexed { column, image ->
@@ -245,7 +252,7 @@ private fun Greeting(graph: AppGraph, name: String, onDone: () -> Unit) {
     }
 }
 
-/** Two full rows of covers or one, never a row with gaps. */
+/** Two full rows of covers or one, never a row with gaps. Fewer than a row stand in the middle. */
 private suspend fun loadCovers(graph: AppGraph, context: android.content.Context): List<ImageBitmap> {
     val client = graph.auth.client.value ?: return emptyList()
     val arrived = java.util.concurrent.ConcurrentSkipListMap<Int, ImageBitmap>()
@@ -263,7 +270,7 @@ private suspend fun loadCovers(graph: AppGraph, context: android.content.Context
             }.awaitAll()
         }
     }
-    return arrived.values.toList().let { it.take(it.size / ROW * ROW) }
+    return arrived.values.toList().let { if (it.size < ROW) it else it.take(it.size / ROW * ROW) }
 }
 
 private const val ROW = 4
