@@ -147,6 +147,8 @@ fun kultrColors(dark: Boolean, accent: Color, settings: Settings): KultrColors {
             glassStrong = paper,
             edge = edgeBase.copy(alpha = edgeAlpha),
             line = ink.copy(alpha = 0.12f),
+            // Darker than on black, so it reads as text on cream.
+            danger = Color(0xFFB3261E),
         )
     }
 }
