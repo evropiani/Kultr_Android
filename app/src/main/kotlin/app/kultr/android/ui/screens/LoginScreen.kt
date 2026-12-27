@@ -163,11 +163,17 @@ fun LoginScreen(
         runCatching { graph.auth.findServer(known.url) }.onSuccess { if (found?.url == it.url) found = it }
     }
 
+    var moved by remember { mutableStateOf(false) }
     fun go(next: Step) {
         problem = null
         step = next
-        // In the same moment, so the keyboard stays where it is.
-        val field = fields[next]
+        moved = true
+    }
+    // Once the next field is open, as a closed one takes no focus. The one before
+    // lets go of the keyboard only then, so it stays where it is.
+    LaunchedEffect(step) {
+        if (!moved) return@LaunchedEffect
+        val field = fields[step]
         if (field == null) focus.clearFocus() else field.requestFocus()
     }
 
