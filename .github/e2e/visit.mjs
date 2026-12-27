@@ -6,7 +6,7 @@
  *
  *     node visit.mjs <folder with the built web player> <folder for pictures>
  */
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync } from 'node:fs'
 import http from 'node:http'
 import { extname, join, normalize } from 'node:path'
@@ -60,7 +60,31 @@ const phoneIs = (what, seconds, test) => until(`phone: ${what}`, seconds, async 
 })
 const picture = (name) => execFileSync('sh', ['-c', `adb exec-out screencap -p > '${shots}/visit-${name}.png'`])
 /** As from the phone's camera or a chat: only typed in, not used yet. */
-const openLink = (code) => adb('shell', `am start -W -a android.intent.action.VIEW -d 'kultr://konnekt/${code.replace('-', '')}' ${APP}`)
+const openLink = (code, what = 'konnekt') => adb('shell', `am start -W -a android.intent.action.VIEW -d 'kultr://${what}/${code.replace('-', '')}' ${APP}`)
+
+/** What is on the phone's screen: each thing's words and where its middle is. */
+function screen() {
+  adb('shell', 'uiautomator dump /sdcard/screen.xml > /dev/null 2>&1 || true')
+  const plain = (text) => text.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  return [...adb('shell', 'cat /sdcard/screen.xml 2>/dev/null || true').matchAll(/<node [^>]*>/g)].map(([node]) => {
+    const get = (name) => plain(new RegExp(` ${name}="([^"]*)"`).exec(node)?.[1] ?? '')
+    const [left, top, right, bottom] = get('bounds').match(/\d+/g).map(Number)
+    return { words: `${get('text')} ${get('content-desc')}`.trim(), x: (left + right) >> 1, y: (top + bottom) >> 1, area: (right - left) * (bottom - top) }
+  })
+}
+const isThere = (words) => screen().some((thing) => thing.words.includes(words))
+/** As a finger would, on the smallest thing with these words. */
+async function tap(words) {
+  let things = []
+  for (let i = 0; i < 20; i++) {
+    things = screen()
+    const [target] = things.filter((thing) => thing.area > 0 && thing.words.includes(words)).sort((a, b) => a.area - b.area)
+    if (target) return adb('shell', `input tap ${target.x} ${target.y}`)
+    await pause(500)
+  }
+  throw new Error(`nothing says “${words}”, only: ${things.map((thing) => thing.words).filter(Boolean).join(' | ')}`)
+}
+const type = (text) => adb('shell', `input text '${text}'`)
 
 // ------------------------------------------------------------ the browser --
 
@@ -77,7 +101,7 @@ http
 // Without the flag Chromium hides its address behind a name that only a real network can look up.
 const browser = await chromium.launch({ args: ['--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-policy=no-user-gesture-required'] })
 
-async function web(server) {
+async function newPage() {
   const context = await browser.newContext({ locale: 'en-GB', viewport: { width: 1280, height: 820 } })
   await context.route(/evropiani\.com|api\.github\.com/, (route) => route.abort())
   const page = await context.newPage()
@@ -101,11 +125,18 @@ async function web(server) {
   await page.goto(`http://localhost:${PORT}/login`)
   await page.locator('.start__go').click()
   await page.locator('.start').waitFor({ state: 'detached' })
+  return page
+}
+
+async function web(server) {
+  const page = await newPage()
   await page.locator('#server').fill(server)
+  await page.locator('#server').press('Enter')
   // Somebody else on that server: two devices of one person would ask to be linked.
-  await page.locator('#username').fill('friend')
-  await page.locator('#password').fill('demo')
-  await page.locator('form.login__card button[type=submit]').first().click()
+  await page.locator('.step[data-open=true] #username').fill('friend')
+  await page.locator('#username').press('Enter')
+  await page.locator('.step[data-open=true] #password').fill('demo')
+  await page.locator('#password').press('Enter')
   await page.waitForURL((url) => !url.pathname.endsWith('/login'))
   await page.waitForTimeout(4_000)
   // The tour and What's new.
@@ -287,6 +318,86 @@ try {
   await phone('off')
   await phoneIs('switched off', 10, (now) => !now.on && now.visits.length === 0)
   await until('browser: the phone is gone from the list', 10, async () => (await laptop.page.locator('.devices__shared').count()) === 0)
+
+  // ---------------------------------------------- 4: the sign-in card, and codes --
+  console.log('The phone signs in, one step at a time.')
+  await tap('On my Navidrome server')
+  await tap('Server address')
+  type('10.0.2.2:4534')
+  await tap('Continue')
+  await until('phone: says that nothing is there', 15, () => isThere('There’s no server at'))
+  picture('signin-nothing')
+  await tap('Server address')
+  adb('shell', 'input keyevent KEYCODE_MOVE_END KEYCODE_DEL')
+  type('3')
+  await tap('Continue')
+  await until('phone: found the server and asks who it is', 15, () => isThere('Who’s listening?'))
+  type('friend')
+  await pause(700)
+  picture('signin-user')
+  await tap('Continue')
+  await until('phone: asks for the password', 10, () => isThere('Your password'))
+  type('demo')
+  await pause(700)
+  picture('signin-password')
+  await tap('10.0.2.2:4533')
+  await until('phone: a finished step can be changed', 10, () => isThere('What’s your server’s address?'))
+
+  console.log('Or it shows a code to be signed in, and the browser gives it its login.')
+  const enterInBrowser = async (typed) => {
+    await laptop.open()
+    await laptop.button(laptop.sheet, 'Enter a code').click()
+    await laptop.page.locator('.devices__code').fill(typed)
+    await laptop.sheet.locator('button[type=submit]').click()
+    await laptop.page.getByText(/^Sign in “/).waitFor({ timeout: 30_000 })
+  }
+  await tap('Signed in on another device? Use a code')
+  await phoneIs('shows a code', 10, (now) => /^\w{5}-\w{5}$/.test(now.code ?? ''))
+  await pause(1_500)
+  picture('signin-code')
+  code = (await phone()).code
+  await enterInBrowser(code)
+  await phoneIs('says who wants to sign it in', 10, (now) => now.from)
+  await laptop.shoot('pass-login')
+  await laptop.button(laptop.sheet, 'No').click()
+  await phoneIs('was told no', 10, (now) => now.over === 'refused' && !now.server)
+  await pause(1_000)
+  picture('signin-refused')
+  await tap('New code')
+  await phoneIs('shows another code', 10, (now) => now.code && now.code !== code)
+  await enterInBrowser((await phone()).code)
+  await laptop.button(laptop.sheet, 'Yes, sign it in').click()
+  await phoneIs('says welcome', 30, (now) => now.greeting === 'friend' && now.server === 'http://10.0.2.2:4533')
+  picture('greeting')
+  await until('browser: knows that it worked', 10, () => laptop.page.getByText(/is signed in\.$/).first().isVisible())
+  await phoneIs('and goes on to the library', 15, (now) => !now.greeting)
+
+  console.log('And the other way round.')
+  const fresh = await newPage()
+  await fresh.getByRole('button', { name: 'Signed in on another device? Use a code' }).click()
+  await until('browser: shows a code', 10, async () => /^\w{5}-\w{5}$/.test((await fresh.locator('.login__code').innerText().catch(() => '')).trim()))
+  code = (await fresh.locator('.login__code').innerText()).trim()
+  openLink(code, 'login')
+  await phoneIs('a link only fills in the code', 15, (now) => now.typed === code && !now.new)
+  await tap('Continue')
+  await phoneIs('found the new device', 30, (now) => now.new)
+  await pause(1_000)
+  picture('pass-login')
+  await tap('Yes, sign it in')
+  await until('browser: says welcome', 30, () => fresh.getByText('Welcome, friend').isVisible())
+  await fresh.waitForURL((url) => !url.pathname.endsWith('/login'), { timeout: 15_000 })
+  check('browser: signed in', true)
+
+  // ----------------------------------------------------------- 5: a fresh start --
+  adb('shell', `am force-stop ${APP}`)
+  await pause(1_000)
+  const film = spawn('adb', ['shell', 'screenrecord --bit-rate 8000000 --time-limit 12 /sdcard/opening.mp4'], { stdio: 'inherit' })
+  await pause(1_500)
+  adb('shell', `am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${APP}/.KultrActivity`)
+  await new Promise((done) => film.on('close', done))
+  execFileSync('adb', ['pull', '/sdcard/opening.mp4', `${shots}/visit-opening.mp4`])
+  await phoneIs('open, with the opening gone', 5, (now) => now.opening === false && now.server === 'http://10.0.2.2:4533')
+  picture('opened')
 } catch (error) {
   check('no surprises', false, error.stack)
   await Promise.all(browser.contexts().flatMap((context) => context.pages()).map((page, i) => page.screenshot({ path: `${shots}/visit-web-end-${i}.png` }).catch(() => {})))

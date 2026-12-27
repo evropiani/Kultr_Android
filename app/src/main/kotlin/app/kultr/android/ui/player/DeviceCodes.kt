@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.MaterialTheme
@@ -63,9 +64,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kultr.android.KultrApp
 import app.kultr.android.ui.components.Pill
 import app.kultr.android.ui.theme.Kultr
+import app.kultr.core.api.ServerAddress
 import app.kultr.core.connect.CodeKind
 import app.kultr.core.connect.ConnectCrypto
 import app.kultr.core.connect.DevicesState
+import app.kultr.core.connect.LoginState
+import app.kultr.core.connect.PassedLogin
 import app.kultr.core.util.t
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -102,17 +106,22 @@ internal fun WhileShown(hide: () -> Unit) {
     DisposableEffect(Unit) { onDispose { if (activity?.isChangingConfigurations != true) latest() } }
 }
 
+@Composable
+internal fun KeepScreenOn() {
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+}
+
 /** For somebody else's device: to scan, or to type in. */
 @Composable
 internal fun VisitCode(code: String) {
     val center = KultrApp.graph.devices.center
     WhileShown(center::hideVisitCode)
     // The other person needs a moment, and a phone that goes to sleep takes the code with it.
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
-    }
+    KeepScreenOn()
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Body(t("On the other device, scan this, or open Konnekt in Kultr, choose “Enter a code” and type it. It works once, for ten minutes, while this stays open."))
         Qr(ConnectCrypto.addressOfCode(code), Modifier.align(Alignment.CenterHorizontally).widthIn(max = 240.dp))
@@ -123,7 +132,7 @@ internal fun VisitCode(code: String) {
 
 /** Dark on white in every theme: not every camera reads it the other way round. */
 @Composable
-private fun Qr(text: String, modifier: Modifier) {
+internal fun Qr(text: String, modifier: Modifier) {
     val label = t("QR code")
     val modules = remember(text) {
         QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0, mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M, EncodeHintType.MARGIN to 3))
@@ -150,27 +159,46 @@ private fun Qr(text: String, modifier: Modifier) {
 private fun agreement(): String =
     t("Both devices can then play their music on the other one and control what plays there, until one of you disconnects. For the music itself the two may connect directly, and then see each other’s internet address.")
 
-/** For both kinds of code: how long it is says which one it is. */
+/** For every kind of code: how long it is says which one it is. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CodeEntry(state: DevicesState, typed: String, onScan: () -> Unit, onDone: (connected: Boolean) -> Unit) {
     val graph = KultrApp.graph
+    val logins = graph.devices.center.logins
     val profile by graph.auth.active.collectAsStateWithLifecycle()
+    val signingIn by logins.state.collectAsStateWithLifecycle()
     val signedIn = profile != null
     val code = ConnectCrypto.readCode(typed)
-    val possible = code != null && !state.knocking && (code.kind == CodeKind.VISIT || signedIn)
+    val login = remember(profile, code?.kind) { if (code?.kind == CodeKind.LOGIN) graph.auth.ownLogin() else null }
+    val knocking = state.knocking || signingIn.looking
+    val possible = !knocking && when (code?.kind) {
+        CodeKind.VISIT -> true
+        CodeKind.LINK -> signedIn
+        CodeKind.LOGIN -> login != null
+        null -> false
+    }
     Arrived(state, onDone)
+    // Closed, the new device hears a no, unless the login is on its way.
+    WhileShown(logins::leave)
+    // Once the new device has answered, or hasn't for a while, there is nothing more to do here.
+    var gave by remember { mutableStateOf(false) }
+    LaunchedEffect(signingIn.giving) { if (signingIn.giving) gave = true else if (gave) onDone(false) }
+    val new = signingIn.found
+    if (new != null && login != null) {
+        PassLogin(new, login, giving = signingIn.giving) { onDone(false) }
+        return
+    }
     fun connect() {
-        if (!possible) return
+        if (!possible || code == null) return
         graph.devices.center.enter(code)
         if (code.kind == CodeKind.LINK) onDone(false)
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Body(t("Type the code the other device shows under Konnekt."))
+        Body(t("Type the code the other device shows."))
         OutlinedTextField(
             value = typed,
             onValueChange = { graph.devices.typedCode.value = it.uppercase() },
-            enabled = !state.knocking,
+            enabled = !knocking,
             placeholder = { Text("XXXX-XXXX", fontFamily = FontFamily.Monospace) },
             singleLine = true,
             textStyle = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Monospace),
@@ -181,19 +209,43 @@ internal fun CodeEntry(state: DevicesState, typed: String, onScan: () -> Unit, o
         when {
             code?.kind == CodeKind.LINK && !signedIn -> Small(t("This code links your own devices. Sign in to a server or choose a music folder first."))
             code?.kind == CodeKind.VISIT -> Small(agreement())
+            code?.kind == CodeKind.LOGIN && login != null -> Small(t("This code signs a new device in with your login. You are asked before it gets it."))
+            code?.kind == CodeKind.LOGIN -> Small(t("This code signs a new device in. This Kultr isn’t signed in to a server itself, so it has no login to pass on."))
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill(t("Cancel"), onClick = { onDone(false) })
-            if (hasCamera() && !state.knocking) Pill(t("Scan"), icon = Icons.Rounded.QrCodeScanner, onClick = onScan)
+            if (hasCamera() && !knocking) Pill(t("Scan"), icon = Icons.Rounded.QrCodeScanner, onClick = onScan)
             Pill(
                 when {
-                    state.knocking -> t("Connecting…")
+                    knocking -> t("Connecting…")
                     code?.kind == CodeKind.LINK -> t("Link")
+                    code?.kind == CodeKind.LOGIN -> t("Continue")
                     else -> t("Connect")
                 },
                 accent = true,
                 enabled = possible,
                 onClick = ::connect,
+            )
+        }
+    }
+}
+
+/** "Sign in “Phone”?": the login only leaves this device after a yes. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PassLogin(device: LoginState.NewDevice, login: PassedLogin, giving: Boolean, onDone: () -> Unit) {
+    val server = ServerAddress.spoken(login.url)
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(t("Sign in “%@”?", device.name), style = MaterialTheme.typography.titleMedium, color = Kultr.colors.ink)
+        Body(t("It gets your login for %@ and stays signed in. Say yes only if it is your own device and you have it in front of you.", server))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill(t("No"), enabled = !giving, onClick = onDone)
+            Pill(
+                if (giving) t("Signing in…") else t("Yes, sign it in"),
+                icon = Icons.Rounded.Check,
+                accent = true,
+                enabled = !giving,
+                onClick = { KultrApp.graph.devices.center.logins.give(login, server) },
             )
         }
     }
@@ -239,12 +291,12 @@ internal fun ScanCode(onType: () -> Unit, onCancel: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         when {
             allowed -> {
-                Body(t("Point the camera at the QR code the other device shows under Konnekt."))
+                Body(t("Point the camera at the QR code the other device shows."))
                 Camera { text ->
                     val code = ConnectCrypto.readCode(text) ?: return@Camera false
                     devices.typedCode.value = ConnectCrypto.showCode(code.code)
-                    // Whoever scans a code here means it; one of the person's own is confirmed first.
-                    if (code.kind == CodeKind.VISIT) devices.center.enter(code)
+                    // Whoever scans a code here means it; one of the person's own is confirmed first, and a new device before it gets a login.
+                    if (code.kind != CodeKind.LINK) devices.center.enter(code)
                     onType()
                     true
                 }

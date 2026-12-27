@@ -237,6 +237,9 @@ class DeviceCenter(
 
     private val visits = Visits(this, host, scope, messenger)
 
+    /** Signing a new device in with a code. Konnekt doesn't have to be switched on for it. */
+    val logins = LoginCodes(this, host, scope, messenger)
+
     /** The switch as it was the last time anyone looked. */
     private var on = false
 
@@ -1069,8 +1072,12 @@ class DeviceCenter(
 
     fun hideVisitCode() = visits.hideCode()
 
-    /** What was typed or scanned: links this device, or connects it with somebody else's. */
-    fun enter(typed: TypedCode) = if (typed.kind == CodeKind.LINK) enterCode(typed.code) else visits.enterCode(typed.code)
+    /** What was typed or scanned: links this device, connects it with somebody else's, or looks for the one that wants to be signed in. */
+    fun enter(typed: TypedCode) = when (typed.kind) {
+        CodeKind.LINK -> enterCode(typed.code)
+        CodeKind.VISIT -> visits.enterCode(typed.code)
+        CodeKind.LOGIN -> logins.look(typed.code)
+    }
 
     /** The ✕ beside its name. */
     fun disconnect(visit: String) {
@@ -1104,6 +1111,7 @@ class DeviceCenter(
         line?.resume()
         codeLine?.resume()
         visits.wake()
+        logins.wake()
         if (!slept) lookAround()
     }
 

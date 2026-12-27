@@ -47,7 +47,7 @@ fun describeError(err: Throwable): String = when (err) {
         20 -> t("Your server is too old for this client.")
         30 -> t("This client is too old for your server.")
         40 -> t("Wrong username or password.")
-        41 -> t("Token authentication is disabled on this server. Switch to “Plain password” in the advanced options (and use HTTPS!).")
+        41 -> t("Token authentication is disabled on this server. Turn on “Send the password in plain form” in the advanced options (and use HTTPS!).")
         50 -> t("Your account is not allowed to do that.")
         60 -> t("This feature needs a Subsonic Premium subscription (not applicable to Navidrome).")
         70 -> t("Not found.")

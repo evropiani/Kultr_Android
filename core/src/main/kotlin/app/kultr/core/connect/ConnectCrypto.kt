@@ -24,9 +24,9 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-/** What a code is for: linking a device of one's own, or sharing music with somebody else's for a while. */
+/** What a code is for: linking a device of one's own, sharing music with somebody else's for a while, or signing a new device in. */
 enum class CodeKind(val letters: Int, internal val salt: String) {
-    LINK(12, "kultr/code/1"), VISIT(8, "kultr/visit-code/1"),
+    LINK(12, "kultr/code/1"), VISIT(8, "kultr/visit-code/1"), LOGIN(10, "kultr/login-code/1"),
 }
 
 /** A code that was typed in or scanned. Its length says what it is for. */
@@ -136,9 +136,30 @@ object ConnectCrypto {
      * [host] shows the code), so knowing the code later on doesn't open what
      * they say. Throws when [theirs] is no key.
      */
-    fun visitSecret(mine: KeyPair, theirs: String, guest: String, host: String, door: ByteArray): ByteArray {
+    fun visitSecret(mine: KeyPair, theirs: String, guest: String, host: String, door: ByteArray): ByteArray =
+        codeSecret(mine, theirs, typed = guest, shown = host, door, "kultr/visit/1")
+
+    /**
+     * What a signed-in device and a new one share once the new one's code was
+     * typed in: made like a visit's secret, but only ever used for one box
+     * with a login in it.
+     */
+    fun loginSecret(mine: KeyPair, theirs: String, giver: String, taker: String, door: ByteArray): ByteArray =
+        codeSecret(mine, theirs, typed = giver, shown = taker, door, "kultr/login/1")
+
+    private fun codeSecret(mine: KeyPair, theirs: String, typed: String, shown: String, door: ByteArray, info: String): ByteArray {
         fun raw(text: String) = bytes(text) ?: throw InvalidKeyException("Not a public key")
-        return hkdf(agreed(mine, raw(theirs)), "kultr/visit/1", salt = raw(guest) + raw(host) + door)
+        return hkdf(agreed(mine, raw(theirs)), info, salt = raw(typed) + raw(shown) + door)
+    }
+
+    fun sealLogin(login: ByteArray, secret: ByteArray, room: String, nonce: ByteArray = randomBytes(NONCE)): String =
+        base64url(encrypt(login, secret, "login:$room", nonce))
+
+    /** What was sealed, or null when it was not made with this secret. */
+    fun openLogin(box: String, secret: ByteArray, room: String): ByteArray? = try {
+        bytes(box)?.let { decrypt(it, secret, "login:$room") }
+    } catch (_: GeneralSecurityException) {
+        null
     }
 
     class Box(val pub: String, val box: String)
@@ -201,11 +222,11 @@ object ConnectCrypto {
     fun newCode(kind: CodeKind = CodeKind.LINK): String =
         randomBytes(kind.letters).map { CODE_ALPHABET[it.toInt() and 31] }.joinToString("")
 
-    /** K7QM-2XPD-9FTA */
-    fun showCode(code: String): String = code.chunked(4).joinToString("-")
+    /** K7QM-2XPD-9FTA, and K7QM2-XPD9F for one that signs in. */
+    fun showCode(code: String): String = code.chunked(if (code.length == CodeKind.LOGIN.letters) 5 else 4).joinToString("-")
 
     /** A QR code or a link holds an address with the code at its end. */
-    private val address = Regex("(?:#konnekt=|^kultr://konnekt/)([^&/?#]+)", RegexOption.IGNORE_CASE)
+    private val address = Regex("(?:#konnekt=|^kultr://(?:konnekt|login)/)([^&/?#]+)", RegexOption.IGNORE_CASE)
 
     /** What was typed or scanned, as a code, or null when it isn't one yet. */
     fun readCode(typed: String): TypedCode? {
@@ -216,6 +237,9 @@ object ConnectCrypto {
 
     /** What a visit's QR code says: a phone's camera opens Kultr in the browser with it, Kultr's own scanner reads the code. */
     fun addressOfCode(code: String): String = "https://evropiani.com/KultrWeb/#konnekt=$code"
+
+    /** What the QR code of a device that wants to be signed in says: the camera opens Kultr with it. */
+    fun addressOfLoginCode(code: String): String = "kultr://login/$code"
 
     class Link(val room: String, val key: ByteArray)
 

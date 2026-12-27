@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Kultr opens with: one line that draws the K of the logo, from its foot up and around (ui/Opening.kt). -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="160dp"
+            android:height="160dp"
+            android:viewportWidth="596"
+            android:viewportHeight="596">
+            <group
+                android:translateX="-214"
+                android:translateY="-214">
+                <path
+                    android:name="line"
+                    android:pathData="M257.8,693.5L257.8,330.5A81.9,81.9 0,0,1 339.7,248.6A81.9,81.9 0,0,1 421.6,330.5L421.6,397.1A35.9,35.9 0,0,0 482.8,422.5L637.4,267.9A75.4,75.4 0,0,1 744.1,267.9A75.4,75.4 0,0,1 744.1,374.5L632,486.6A35.9,35.9 0,0,0 632,537.4L744.1,649.5A75.4,75.4 0,0,1 744.1,756.1A75.4,75.4 0,0,1 637.4,756.1L482.8,601.5A35.9,35.9 0,0,0 421.6,626.9L421.6,693.5A81.9,81.9 0,0,1 339.7,775.4A81.9,81.9 0,0,1 257.8,693.5Z"
+                    android:strokeColor="#E8590C"
+                    android:strokeLineCap="round"
+                    android:strokeLineJoin="round"
+                    android:strokeWidth="49"
+                    android:trimPathEnd="0" />
+            </group>
+        </vector>
+    </aapt:attr>
+    <target android:name="line">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="950"
+                android:interpolator="@interpolator/opening"
+                android:propertyName="trimPathEnd"
+                android:valueFrom="0"
+                android:valueTo="1"
+                android:valueType="floatType" />
+        </aapt:attr>
+    </target>
+</animated-vector>

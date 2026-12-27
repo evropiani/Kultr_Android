@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,15 +34,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Dns
-import androidx.compose.material.icons.rounded.DownloadForOffline
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PhoneAndroid
-import androidx.compose.material.icons.rounded.TouchApp
-import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,22 +44,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kultr.android.AppGraph
-import app.kultr.android.R
+import app.kultr.android.ui.KMark
 import app.kultr.android.ui.MusicFolders
 import app.kultr.android.ui.components.ArtworkBackdropPlain
 import app.kultr.android.ui.components.Pill
@@ -75,27 +67,25 @@ import app.kultr.core.sync.SyncMode
 import app.kultr.core.util.t
 import kotlinx.coroutines.launch
 
-private enum class WelcomeStep { HELLO, CHOICE, SERVER, FOLDERS, TOUR }
+private enum class WelcomeStep { CHOICE, SERVER, FOLDERS, TOUR }
 
 /**
- * The first start: a welcome, then where the music is (a Navidrome server, or
- * folders on this phone), then a short tour of what Kultr does.
+ * The first start, after the opening: where the music is (a Navidrome server,
+ * or folders on this phone), then a short tour of what Kultr does.
  *
- * Also shown, without the welcome and the tour, when every library has been
- * signed out of: [returning] starts at the choice and finishes once a library
- * is in use.
+ * Also shown, without the tour, when every library has been signed out of:
+ * [returning] finishes once a library is in use. [onLeave] goes back to the
+ * music of somebody else's device, for someone connected with a code.
  */
 @Composable
-fun WelcomeFlow(graph: AppGraph, returning: Boolean, onFinished: () -> Unit) {
-    var step by rememberSaveable { mutableStateOf(if (returning) WelcomeStep.CHOICE else WelcomeStep.HELLO) }
+fun WelcomeFlow(graph: AppGraph, returning: Boolean, onLeave: (() -> Unit)? = null, onFinished: () -> Unit) {
+    var step by rememberSaveable { mutableStateOf(WelcomeStep.CHOICE) }
     var local by rememberSaveable { mutableStateOf(false) }
     fun ready() {
         if (returning) onFinished() else step = WelcomeStep.TOUR
     }
 
-    BackHandler(enabled = step == WelcomeStep.SERVER || step == WelcomeStep.FOLDERS || (step == WelcomeStep.CHOICE && !returning)) {
-        step = if (step == WelcomeStep.CHOICE) WelcomeStep.HELLO else WelcomeStep.CHOICE
-    }
+    BackHandler(enabled = step == WelcomeStep.SERVER || step == WelcomeStep.FOLDERS) { step = WelcomeStep.CHOICE }
 
     Box(Modifier.fillMaxSize()) {
         ArtworkBackdropPlain()
@@ -109,16 +99,17 @@ fun WelcomeFlow(graph: AppGraph, returning: Boolean, onFinished: () -> Unit) {
             label = "welcome",
         ) { current ->
             when (current) {
-                WelcomeStep.HELLO -> Hello(onNext = { step = WelcomeStep.CHOICE })
                 WelcomeStep.CHOICE -> Choice(
                     graph,
                     returning = returning,
                     onServer = { step = WelcomeStep.SERVER },
                     onLocal = { step = WelcomeStep.FOLDERS },
+                    onBack = onLeave,
                     onSaved = onFinished,
                 )
                 WelcomeStep.SERVER -> LoginScreen(
                     graph,
+                    cancelTitle = t("Back"),
                     onCancel = { step = WelcomeStep.CHOICE },
                     onDone = {
                         local = false
@@ -155,38 +146,11 @@ private fun Page(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun Hello(onNext: () -> Unit) {
-    val colors = Kultr.colors
-    Page {
-        Spacer(Modifier.height(72.dp))
-        Image(painterResource(R.drawable.kultr_logo), contentDescription = null, modifier = Modifier.size(132.dp))
-        Spacer(Modifier.height(28.dp))
-        Text(t("Welcome to Kultr"), style = MaterialTheme.typography.headlineLarge, color = colors.ink, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            t("Your music, mixed the way a DJ would mix it. From your own Navidrome server, or straight from this phone."),
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.ink2,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 420.dp),
-        )
-        Spacer(Modifier.height(56.dp))
-        Pill(
-            t("Get started"),
-            icon = Icons.AutoMirrored.Rounded.ArrowForward,
-            accent = true,
-            onClick = onNext,
-            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
-        )
-    }
-}
-
-@Composable
-private fun Choice(graph: AppGraph, returning: Boolean, onServer: () -> Unit, onLocal: () -> Unit, onSaved: () -> Unit) {
+private fun Choice(graph: AppGraph, returning: Boolean, onServer: () -> Unit, onLocal: () -> Unit, onBack: (() -> Unit)?, onSaved: () -> Unit) {
     val colors = Kultr.colors
     val profiles by graph.auth.profiles.collectAsStateWithLifecycle()
     Page {
-        Spacer(Modifier.height(48.dp))
+        KMark(72.dp, Modifier.padding(top = 32.dp, bottom = 24.dp))
         Text(t("Where is your music?"), style = MaterialTheme.typography.headlineMedium, color = colors.ink, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
         Text(
@@ -230,6 +194,7 @@ private fun Choice(graph: AppGraph, returning: Boolean, onServer: () -> Unit, on
                 )
             }
         }
+        if (onBack != null) TextButton(onClick = onBack, modifier = Modifier.padding(top = 16.dp)) { Text(t("Back"), color = colors.ink2) }
     }
 }
 
@@ -300,57 +265,58 @@ private fun Folders(graph: AppGraph, onBack: () -> Unit, onDone: () -> Unit) {
     }
 }
 
-private class Feature(val icon: ImageVector, val title: String, val body: String)
+private class Feature(val picture: TourPicture, val title: String, val body: String)
 
-@Composable
-private fun Tour(local: Boolean, onDone: () -> Unit) {
-    val colors = Kultr.colors
-    val features = listOf(
-        Feature(
-            Icons.Rounded.AutoAwesome,
-            t("Mixes like a DJ"),
-            t("InjeKt measures each track's tempo, key and structure, then blends one into the next on the beat. Prefer it simple? Crossfade, gapless or a clean cut, in Settings."),
-        ),
-        Feature(
-            Icons.Rounded.TouchApp,
-            t("Glass you can slide"),
-            t("Touch the tab bar and slide your finger: the lens follows it. Pull the player down to close it, and hold Next to mix into the next track."),
-        ),
-        Feature(
-            Icons.Rounded.PanTool,
-            t("Drag it where it goes"),
-            t("Long-press a track, an album or an artist and drop it on Play next, Add to queue or Favourite."),
-        ),
+private fun features(local: Boolean): List<Feature> = listOf(
+    Feature(
+        TourPicture.MIX,
+        t("Mixes like a DJ"),
+        t("InjeKt finds the tempo and key of every song and blends it into the next one on the beat. Prefer it simple? Crossfade, gapless and a clean cut are in Settings."),
+    ),
+    Feature(
+        TourPicture.KONNEKT,
+        t("Every device, one player"),
+        t("With Konnekt, your computer plays and your phone is the remote, or the other way round. A code is enough to play your music at a friend’s, without giving them your login."),
+    ),
+    Feature(
+        TourPicture.EDIT,
+        t("Make the cut"),
         if (local) {
-            Feature(
-                Icons.Rounded.Widgets,
-                t("On your home screen"),
-                t("Add the Kultr widget, as large as you like, with the artwork if you want it. Headphone buttons, the lock screen and Android Auto work too."),
-            )
+            t("Trim a long intro, cut out a part, or correct the title, cover and lyrics.")
         } else {
-            Feature(
-                Icons.Rounded.DownloadForOffline,
-                t("Take it offline"),
-                t("Download albums, playlists or your whole library, and they play without a connection. Plays made offline reach your server later."),
-            )
+            t("Trim a long intro, cut out a part, or correct the title, cover and lyrics. If you run the server, the change is saved there too, and the original is kept for 7 days.")
         },
+    ),
+    if (local) {
+        Feature(TourPicture.WIDGET, t("On your Home Screen"), t("Add the Kultr widget and see what’s playing, with play, pause and skip."))
+    } else {
         Feature(
-            Icons.Rounded.Palette,
-            t("Make it yours"),
-            t("Choose the shelves and widgets on your home page, or a whole new look in Kultr Studio. It's all in Settings."),
-        ),
-    )
-    val pager = rememberPagerState { features.size }
+            TourPicture.OFFLINE,
+            t("Take it with you"),
+            t("Download albums, playlists or your whole library and listen without a connection. What you play on the way is counted on your server later."),
+        )
+    },
+    Feature(
+        TourPicture.YOURS,
+        t("Make it yours"),
+        t("Choose what’s on your Home page, take the colours from your covers, go light or dark. And one tip: touch and hold any song, album or artist to see what you can do with it."),
+    ),
+)
+
+/** What Kultr does, in five short pages. */
+@Composable
+fun Tour(local: Boolean, page: Int = 0, onDone: () -> Unit) {
+    val colors = Kultr.colors
+    val features = remember(local) { features(local) }
+    val pager = rememberPagerState(page) { features.size }
     val scope = rememberCoroutineScope()
     val last = pager.currentPage == features.lastIndex
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.End) {
             if (!last) TextButton(onClick = onDone) { Text(t("Skip"), color = colors.ink2) }
         }
-        HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { index ->
-            FeaturePage(features[index])
-        }
+        HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { index -> FeaturePage(features[index]) }
         Row(
             Modifier.fillMaxWidth().padding(vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -371,7 +337,7 @@ private fun Tour(local: Boolean, onDone: () -> Unit) {
             icon = Icons.AutoMirrored.Rounded.ArrowForward,
             accent = true,
             onClick = { if (last) onDone() else scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).widthIn(max = 420.dp).fillMaxWidth(),
         )
     }
 }
@@ -379,31 +345,23 @@ private fun Tour(local: Boolean, onDone: () -> Unit) {
 @Composable
 private fun FeaturePage(feature: Feature) {
     val colors = Kultr.colors
-    Column(
-        Modifier.fillMaxSize().padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Box(
-            Modifier
-                .size(176.dp)
-                .clip(CircleShape)
-                .background(Brush.radialGradient(listOf(colors.accent.copy(alpha = 0.45f), colors.accent.copy(alpha = 0.04f))))
-                // Just the lit rim of glass over the glow.
-                .glass(CircleShape, tint = Color.Transparent),
-            contentAlignment = Alignment.Center,
+    // In the middle, and scrolling when the text is large.
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Icon(feature.icon, contentDescription = null, tint = colors.accent, modifier = Modifier.size(76.dp))
+            TourDrawing(feature.picture, Modifier.size(width = 220.dp, height = 143.dp))
+            Spacer(Modifier.height(36.dp))
+            Text(feature.title, style = MaterialTheme.typography.headlineMedium, color = colors.ink, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                feature.body,
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.ink2,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 420.dp),
+            )
         }
-        Spacer(Modifier.height(36.dp))
-        Text(feature.title, style = MaterialTheme.typography.headlineSmall, color = colors.ink, textAlign = TextAlign.Center)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            feature.body,
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.ink2,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 420.dp),
-        )
     }
 }

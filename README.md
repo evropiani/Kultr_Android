@@ -10,8 +10,8 @@ others) and runs as a proper Android music app: background playback, a media
 notification, lock-screen and Bluetooth controls, Android Auto, Cast, and
 downloads for offline listening.
 
-On first start a short welcome asks where your music is (a Navidrome server
-or folders on this phone) and shows around the app.
+On first start Kultr asks where your music is (a Navidrome server or folders
+on this phone) and shows around the app in five short pages.
 
 <p>
   <img src="docs/screenshots/1-home.jpg" alt="Home" width="19%">
@@ -72,9 +72,12 @@ takes them again when started by hand.
   here with its real volume, or let that device control this phone. With a
   code or a QR code it also works with somebody else's device, on any network
   and without either login, until one of the two taps ✕. Off until you turn it
-  on; what the devices say to each other is encrypted, and music and passwords
-  never pass through the messenger. How it works:
+  on; what the devices say to each other is encrypted, and music never passes
+  through the messenger. How it works:
   [KONNEKT.md](https://github.com/evropiani/Kultr/blob/main/docs/KONNEKT.md).
+- **Signing in, one step at a time.** Kultr looks for your server before you
+  type a password. Or it shows a code: enter it in a Kultr that is signed in,
+  say yes there, and the new one is signed in too.
 - **Library mirror.** A server's whole library is synced into a local
   database, so browsing and search are instant and work offline. Later syncs
   fetch only what changed; they can run at start-up and periodically in the

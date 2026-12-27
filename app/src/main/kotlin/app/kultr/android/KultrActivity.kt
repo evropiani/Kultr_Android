@@ -26,6 +26,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.kultr.android.data.OfflineManager
 import app.kultr.android.ui.AnnouncementLayer
 import app.kultr.android.ui.KultrAppUi
+import app.kultr.android.ui.OpeningLayer
+import app.kultr.android.ui.mayMove
 import app.kultr.android.ui.rememberAccent
 import app.kultr.android.ui.theme.KultrTheme
 import app.kultr.android.ui.theme.isDark
@@ -47,14 +49,22 @@ class KultrActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val graph = KultrApp.graph
-        if (savedInstanceState == null) handleIntent(intent)
-        askForNotifications()
+        if (savedInstanceState == null) {
+            // Whoever comes for something, by a link or a notification, wants to see that.
+            graph.opening.value = intent?.action == Intent.ACTION_MAIN && mayMove(graph) &&
+                !intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false) && !intent.getBooleanExtra(OfflineManager.EXTRA_OPEN_DOWNLOADS, false)
+            handleIntent(intent)
+        }
 
         setContent {
             val settings by graph.settings.settings.collectAsStateWithLifecycle()
             val player by graph.player.state.collectAsStateWithLifecycle()
             val accent = rememberAccent(player.current?.artworkId, settings)
             val dark = isDark(settings)
+            val opening by graph.opening.collectAsStateWithLifecycle()
+            val greeting by graph.greeting.collectAsStateWithLifecycle()
+            // Not over the opening.
+            LaunchedEffect(opening) { if (!opening) askForNotifications() }
             LaunchedEffect(dark) {
                 val transparent = Color.TRANSPARENT
                 val style = if (dark) SystemBarStyle.dark(transparent) else SystemBarStyle.light(transparent, transparent)
@@ -63,7 +73,8 @@ class KultrActivity : ComponentActivity() {
             KultrTheme(settings, accent) {
                 Box(Modifier.fillMaxSize(), propagateMinConstraints = true) {
                     KultrAppUi(graph, openPlayerRequest, openDownloadsRequest)
-                    AnnouncementLayer(app = "Kultr")
+                    if (!opening && greeting == null) AnnouncementLayer(app = "Kultr")
+                    OpeningLayer(graph, opening, greeting)
                 }
             }
         }
@@ -87,6 +98,7 @@ class KultrActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         intent ?: return
+        if (intent.action != Intent.ACTION_MAIN) KultrApp.graph.opening.value = false
         if (intent.getBooleanExtra(EXTRA_OPEN_PLAYER, false)) openPlayerRequest++
         if (intent.getBooleanExtra(OfflineManager.EXTRA_OPEN_DOWNLOADS, false)) openDownloadsRequest++
         // A Konnekt code or a Kultr Studio style: shown first, used only if asked. Anybody can make such a link.

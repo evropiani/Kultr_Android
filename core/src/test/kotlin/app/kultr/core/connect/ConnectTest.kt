@@ -143,6 +143,34 @@ class ConnectTest {
     }
 
     @Test
+    fun passingALoginOn() {
+        val door = ConnectCrypto.linkOfCode(vector("loginCode"), CodeKind.LOGIN)
+        assertEquals(vector("loginRoom"), door.room)
+        assertEquals(vector("loginLinkKey"), ConnectCrypto.base64url(door.key))
+        val giver = keys("asker", vector("askerPub"))
+        val taker = keys("host", vector("hostPub"))
+        val secrets = listOf(giver to vector("hostPub"), taker to vector("askerPub")).map { (mine, theirs) ->
+            ConnectCrypto.loginSecret(mine, theirs, giver = vector("askerPub"), taker = vector("hostPub"), door = door.key)
+        }
+        assertEquals(List(2) { vector("loginSecret") }, secrets.map(ConnectCrypto::base64url))
+
+        val nonce = seed("nonce").copyOf(12)
+        assertEquals(vector("loginBox"), ConnectCrypto.sealLogin(vectors.getValue("login").toString().toByteArray(), secrets[0], door.room, nonce))
+        val login = assertNotNull(PassedLogin.read(assertNotNull(ConnectCrypto.openLogin(vector("loginBox"), secrets[1], door.room))))
+        assertEquals(vectors.getValue("login"), Json.parseToJsonElement(String(login.toJson())))
+        assertNull(ConnectCrypto.openLogin(vector("loginBox"), secrets[1], vector("visitRoom")))
+        assertNull(ConnectCrypto.openLogin(vector("loginBox"), seed("other"), door.room))
+        for (wrong in listOf("""{"url":"javascript:1","user":"a","pass":""}""", """{"url":"https://","user":"a","pass":""}""", """{"url":"https://x","user":"","pass":""}""", """{"url":"https://x","user":"a"}""")) {
+            assertNull(PassedLogin.read(wrong.toByteArray()), wrong)
+        }
+
+        val code = ConnectCrypto.newCode(CodeKind.LOGIN)
+        assertEquals(11, ConnectCrypto.showCode(code).length)
+        val ways = listOf(ConnectCrypto.showCode(code).lowercase(), ConnectCrypto.addressOfLoginCode(code), code)
+        assertEquals(List(3) { TypedCode(CodeKind.LOGIN, code) }, ways.map(ConnectCrypto::readCode))
+    }
+
+    @Test
     fun songsOnAVisit() {
         val song = Song("5", title = "T", artist = "A", album = "B", albumId = "al", coverArt = "cover", suffix = "m4a", bitRate = 900, duration = 100)
         val lent = SongRef.onVisit(song, "V")

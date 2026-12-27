@@ -122,6 +122,7 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 private enum class Tab(val route: String, private val english: String, val icon: ImageVector) {
@@ -146,7 +147,7 @@ private class Message(override val message: String, val kind: MessageKind, long:
 }
 
 /** Where the sign-in screen should start when it is opened over the app. */
-private data class LoginRequest(val url: String = "", val user: String = "")
+private data class LoginRequest(val url: String = "", val user: String = "", val label: String = "")
 
 /**
  * The accent the whole interface is tinted with: taken from the artwork of
@@ -213,6 +214,8 @@ fun KultrAppUi(graph: AppGraph, openPlayerRequest: Int, openDownloadsRequest: In
                     WelcomeFlow(
                         graph,
                         returning = welcomed,
+                        // Back to the music of somebody else's device, for someone connected with a code.
+                        onLeave = if (visiting) { -> leaving = false } else null,
                         onFinished = {
                             leaving = false
                             finishWelcome()
@@ -226,6 +229,7 @@ fun KultrAppUi(graph: AppGraph, openPlayerRequest: Int, openDownloadsRequest: In
                 graph,
                 prefillUrl = profile.serverUrl,
                 prefillUser = profile.username,
+                prefillLabel = profile.label,
                 onCancel = { graph.auth.signOut() },
             )
             else -> {
@@ -234,15 +238,17 @@ fun KultrAppUi(graph: AppGraph, openPlayerRequest: Int, openDownloadsRequest: In
                     openPlayerRequest = openPlayerRequest,
                     openDownloadsRequest = openDownloadsRequest,
                     onAddServer = { login = LoginRequest() },
-                    onSignIn = { p: ServerProfile -> login = LoginRequest(p.serverUrl, p.username) },
+                    onSignIn = { p: ServerProfile -> login = LoginRequest(p.serverUrl, p.username, p.label) },
                 )
                 val request = login
                 if (request != null) {
                     BackHandler { login = null }
                     LoginScreen(
                         graph,
+                        title = if (request.url.isEmpty()) t("Add a server") else t("Sign in to Kultr"),
                         prefillUrl = request.url,
                         prefillUser = request.user,
+                        prefillLabel = request.label,
                         onCancel = { login = null },
                         onDone = { login = null },
                     )
@@ -533,7 +539,14 @@ private fun MainUi(
         // What's new: every version since the one last opened, once.
         val unseen = rememberSaveable { graph.updateLog.unseen(upgraded = graph.settings.current.hasSeenWelcome).map { it.version } }
         var whatsNewDone by rememberSaveable { mutableStateOf(false) }
-        if (!whatsNewDone && unseen.isNotEmpty()) {
+        // A moment after opening, so it comes up over the app rather than with it.
+        var settled by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            settled(graph)
+            delay(400)
+            settled = true
+        }
+        if (settled && !whatsNewDone && unseen.isNotEmpty()) {
             WhatsNewDialog(graph.updateLog.all.filter { it.version in unseen }, onDone = { whatsNewDone = true })
         }
         val incomingStyle by graph.incomingStyle.collectAsStateWithLifecycle()

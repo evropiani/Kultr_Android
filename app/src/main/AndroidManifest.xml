@@ -67,6 +67,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="kultr" android:host="konnekt" />
             </intent-filter>
+            <!-- The QR code of a new device that wants to be signed in: kultr://login/… -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="kultr" android:host="login" />
+            </intent-filter>
             <!-- "Play … on Kultr" from the assistant and Android Auto voice search. -->
             <intent-filter>
                 <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />

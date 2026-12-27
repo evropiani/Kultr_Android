@@ -183,6 +183,32 @@ data class Visiting(
 /** Songs ready to travel; [base] is what the addresses in them begin with, on a visit. */
 class Packed(val refs: List<SongRef>, val base: String? = null)
 
+/** What a signed-in device hands to a new one: everything it needs to sign in to the same server. */
+@Serializable
+data class PassedLogin(
+    /** The server's address, with http or https. */
+    val url: String,
+    val user: String,
+    val pass: String,
+    /** `plain` when the server takes no tokens. */
+    val auth: String? = null,
+    /** What the person calls the server. */
+    val name: String? = null,
+) {
+    fun toJson(): ByteArray = ConnectMessage.json.encodeToString(serializer(), this).toByteArray()
+
+    companion object {
+        private val address = Regex("https?://[^/\\s]+\\S*", RegexOption.IGNORE_CASE)
+
+        /** The login that was in a box, or null when that isn't one. */
+        fun read(bytes: ByteArray): PassedLogin? {
+            val login = runCatching { ConnectMessage.json.decodeFromString(serializer(), String(bytes)) }.getOrNull() ?: return null
+            if (login.user.isEmpty() || !address.matches(login.url)) return null
+            return login.copy(auth = if (login.auth == "plain") "plain" else "token", name = login.name?.take(100)?.ifEmpty { null })
+        }
+    }
+}
+
 /**
  * One message of any kind. Every message has its kind [k], the sender's
  * session [s] and a number [n] that only goes up; the rest depends on the
@@ -229,7 +255,7 @@ data class ConnectMessage(
     // watch
     val on: Boolean? = null,
 
-    // cmd, done, moved, removed, allow, deny
+    // cmd, done, moved, removed, allow, deny, login, used
     /** The session (cmd, done) or device (the others) it is meant for. */
     val to: String? = null,
     val c: Int? = null,
@@ -285,6 +311,9 @@ data class ConnectMessage(
                 "rtc" -> to != null && c != null && (o != null || a != null)
                 "knock" -> id != null && name != null && os != null && isKey(pub, 87)
                 "welcome" -> to != null && id != null && name != null && os != null && isKey(pub, 87)
+                // Without a box: the person there said no.
+                "login" -> to != null
+                "used" -> to != null && ok != null
                 "deny" -> to != null && q != null
                 "cmd" -> to != null && c != null && when (order) {
                     null -> false

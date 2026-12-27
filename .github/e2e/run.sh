@@ -45,7 +45,7 @@ if kill "$PEER" 2>/dev/null; then PEER_RESULT="still waiting"; else wait "$PEER"
 cat shots/connect-peer.txt
 
 VISIT_RESULT=ok
-timeout 900 node .github/e2e/visit.mjs "$WEB" shots 2>&1 | tee shots/visit.txt
+timeout 1200 node .github/e2e/visit.mjs "$WEB" shots 2>&1 | tee shots/visit.txt
 [ "${PIPESTATUS[0]}" = 0 ] || VISIT_RESULT=failed
 
 kill "$NAVIDROME" 2>/dev/null

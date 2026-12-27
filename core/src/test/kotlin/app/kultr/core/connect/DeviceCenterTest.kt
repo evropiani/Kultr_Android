@@ -329,6 +329,7 @@ private class TestDevice(
 
     val center: DeviceCenter = DeviceCenter(this, scope, messenger)
     val state get() = center.state.value
+    val login get() = center.logins.state.value
     fun ids() = screen?.queue?.map { it.song.id }
 
     companion object {
@@ -851,6 +852,56 @@ class DeviceCenterTest {
         repeat(4) { delay(4_500) }
         until("nobody") { !other.state.knocking && other.told.any { "No device answered" in it } }
         assertEquals(1, phone.state.visits.size)
+    }
+
+    /** The new device shows a code, the signed-in one types it in, and they have found each other. */
+    private suspend fun findNew(new: TestDevice, own: TestDevice, use: suspend (PassedLogin) -> String?) {
+        new.center.logins.show(use)
+        own.center.enter(TypedCode(CodeKind.LOGIN, new.login.code!!))
+        assertTrue(own.login.looking)
+        until("they find each other") { own.login.found != null && new.login.from != null }
+        assertEquals("New phone" to "Laptop", own.login.found!!.name to new.login.from)
+        assertTrue(!own.login.looking)
+    }
+
+    @Test
+    fun signingANewDeviceIn() = run {
+        val laptop = device("Laptop")
+        val phone = device("New phone", signedIn = false)
+        val login = PassedLogin("https://music.example.com", "demo", "secret words", "token", "Home")
+
+        // Somebody says no, and the login stays where it is.
+        val tried = ArrayList<PassedLogin>()
+        findNew(phone, laptop) { tried += it; null }
+        laptop.center.logins.leave()
+        until("it hears the no") { phone.login.over == LoginState.Over.REFUSED }
+        assertEquals(LoginState(), laptop.login)
+        assertTrue(tried.isEmpty() && phone.login.code == null)
+
+        // And yes, without Konnekt being on at either end.
+        findNew(phone, laptop) { tried += it; phone.center.logins.hide(); null }
+        laptop.center.logins.give(login, "Home")
+        until("signed in") { laptop.told.lastOrNull() == "“New phone” is signed in." }
+        assertEquals(listOf(login), tried)
+        assertEquals(LoginState() to LoginState(), laptop.login to phone.login)
+        assertTrue(!laptop.state.enabled && !phone.state.enabled)
+        assertTrue(servers.passed.none { "secret" in it || "demo" in it || "example" in it }, "the messenger only sees sealed messages")
+
+        // A login that doesn't work there is no secret.
+        findNew(phone, laptop) { "Wrong password." }
+        laptop.center.logins.give(login, "Home")
+        until("the new device says so") { phone.login.failed == "Wrong password." && phone.login.server == "music.example.com" }
+        until("it says so") { laptop.told.lastOrNull() == "“New phone” got your login, but couldn’t sign in to Home with it." }
+
+        // A code is for the first device that comes with it.
+        val stranger = device("Stranger")
+        findNew(phone, laptop) { null }
+        stranger.center.enter(TypedCode(CodeKind.LOGIN, phone.login.code!!))
+        delay(500)
+        assertEquals("Laptop", phone.login.from)
+        assertTrue(stranger.login.looking && stranger.login.found == null)
+        stranger.center.logins.leave()
+        assertEquals(LoginState(), stranger.login)
     }
 
     private suspend fun visitWith(host: TestDevice, guest: TestDevice, code: String) {

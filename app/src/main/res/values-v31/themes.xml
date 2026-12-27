@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.Kultr" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/kultr_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <!-- Android's own start screen stays empty: the opening draws the K a moment later (ui/Opening.kt). -->
+        <item name="android:windowSplashScreenBackground">@color/kultr_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/nothing</item>
+    </style>
+</resources>

@@ -87,6 +87,19 @@ class AppGraph(val app: Application) {
     val updateLog = UpdateLog(app)
     val hub = PlaybackHub()
 
+    /** The K drawing itself, once on a fresh start. */
+    val opening = MutableStateFlow(false)
+
+    /** Who just signed in, while Kultr says welcome. */
+    val greeting = MutableStateFlow<String?>(null)
+
+    /** Signs in, and then Kultr says welcome. What went wrong, or null. */
+    suspend fun signIn(input: AuthRepository.LoginInput): String? = auth.login(input) ?: run {
+        greeting.value = input.username.trim()
+        sync.startFirstSyncIfNeeded()
+        null
+    }
+
     /** A Kultr Studio style someone shared (a kultr://style/ link or file), waiting to be looked at. */
     val incomingStyle = MutableStateFlow<StudioStyle?>(null)
     val volume = PhoneVolume(this)

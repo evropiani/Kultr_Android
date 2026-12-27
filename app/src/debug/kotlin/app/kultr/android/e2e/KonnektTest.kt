@@ -116,10 +116,17 @@ class KonnektTest : BroadcastReceiver() {
         val devices = graph.devices.state.value
         val player = graph.player.state.value
         val own = graph.player.own.picture
+        val logins = graph.devices.center.logins.state.value
         return JSONObject()
             .put("on", devices.enabled)
             .put("typed", graph.devices.typedCode.value)
-            .put("code", devices.visitCode?.let(ConnectCrypto::showCode))
+            .put("code", (devices.visitCode ?: logins.code)?.let(ConnectCrypto::showCode))
+            .put("from", logins.from)
+            .put("over", logins.over?.name?.lowercase())
+            .put("new", logins.found?.name)
+            .put("greeting", graph.greeting.value)
+            .put("opening", graph.opening.value)
+            .put("server", graph.auth.active.value?.serverUrl)
             .put("visits", JSONArray(devices.visits.map { JSONObject().put("name", it.peer.name).put("here", it.here).put("serving", it.serving) }))
             .put("controlling", devices.controlling)
             .put("volume", devices.volume)

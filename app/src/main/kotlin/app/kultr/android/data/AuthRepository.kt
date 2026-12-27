@@ -4,11 +4,14 @@ import android.content.Context
 import androidx.core.content.edit
 import app.kultr.core.api.AuthMode
 import app.kultr.core.api.Credentials
+import app.kultr.core.api.FoundServer
+import app.kultr.core.api.ServerFinder
 import app.kultr.core.api.ServerInfo
 import app.kultr.core.api.SubsonicClient
 import app.kultr.core.api.describeError
 import app.kultr.core.api.md5Hex
 import app.kultr.core.api.normalizeServerUrl
+import app.kultr.core.connect.PassedLogin
 import app.kultr.core.util.t
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -157,6 +160,16 @@ class AuthRepository(
                 Connection.Offline(describeError(err))
             }
         }
+    }
+
+    /** The server at what somebody typed as its address. Throws with the reason when there is none. */
+    suspend fun findServer(typed: String): FoundServer = ServerFinder(http).find(typed)
+
+    /** This phone's own login as another device can use it, or null when there is none to pass on. */
+    fun ownLogin(): PassedLogin? {
+        val profile = _active.value?.takeIf { !it.local && it.hasCredentials } ?: return null
+        val password = SecretBox.decrypt(profile.secret) ?: return null
+        return PassedLogin(profile.serverUrl, profile.username, password, if (profile.authMode == AuthMode.PLAIN) "plain" else "token", profile.label)
     }
 
     data class LoginInput(

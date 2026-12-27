@@ -277,7 +277,7 @@ private fun Notice() {
 }
 
 private fun privacy(): String =
-    t("Your devices talk through Kultr’s own messenger, which runs at Cloudflare. What they say is encrypted, so only your devices can read it. The messenger only sees that devices connect, when, and from which internet address. Your music and your server’s password never go through it.")
+    t("Your devices talk through Kultr’s own messenger, which runs at Cloudflare. What they say is encrypted, so only your devices can read it. The messenger only sees that devices connect, when, and from which internet address. Your music never goes through it, and your server’s password only when you sign a new device in with a code, locked for that device alone.")
 
 @Composable
 private fun Title(text: String, modifier: Modifier = Modifier) {
