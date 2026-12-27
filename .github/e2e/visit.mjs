@@ -321,6 +321,7 @@ try {
 
   // ---------------------------------------------- 4: the sign-in card, and codes --
   console.log('The phone signs in, one step at a time.')
+  await phone('sheet', 'close')
   await tap('On my Navidrome server')
   await tap('Server address')
   type('10.0.2.2:4534')
