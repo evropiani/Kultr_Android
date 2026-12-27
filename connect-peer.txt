@@ -1,0 +1,47 @@
+ok    the app made its link in the account (1623 ms)
+ok    the app answered the question (1218 ms)
+      the number is 963 370
+ok    the app let this device in (2331 ms)
+ok    the app said hello (456 ms)
+ok    it says what it plays (0 ms)
+ok    load was done (1061 ms)
+ok    the second song plays there (50 ms)
+ok    its queue came (0 ms)
+ok    next was done (100 ms)
+ok    the third song plays (506 ms)
+ok    seek was done (100 ms)
+ok    from 0:40 (256 ms)
+ok    volume was done (101 ms)
+ok    at 40 % (151 ms)
+ok    pause was done (154 ms)
+ok    it paused (151 ms)
+ok    remove was done (101 ms)
+ok    one song fewer (151 ms)
+ok    move was done (101 ms)
+ok    and two swapped (201 ms)
+ok    play was done (101 ms)
+ok    it plays again (206 ms)
+ok    volume was done (104 ms)
+      told to load 43333 #2
+ok    the app moved its music here (2434 ms)
+ok    and shows the queue of this device (154 ms)
+ok    its own music paused (205 ms)
+      told to pause
+      told to play
+      told to next
+ok    the app says pause (2133 ms)
+ok    the app says play (0 ms)
+ok    the app says next (0 ms)
+      told to seek 30200
+      told to volume 55
+ok    the app says seek (453 ms)
+ok    the app says volume (0 ms)
+      told to remove #4
+ok    the app says remove (809 ms)
+      told to start #2
+ok    the app says start (100 ms)
+      told to pause
+ok    and takes its music back (4365 ms)
+ok    playing there again (713 ms)
+ok    and paused here (0 ms)
+Konnekt works in both directions.
